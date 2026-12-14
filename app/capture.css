@@ -1,0 +1,5 @@
+:root{--color-ink:#191917;--color-rule:#c9c1b4;--color-paper:#f2efe7;--color-danger:#a23b32;--font-body:"Segoe UI","Microsoft YaHei",sans-serif}body{background:#faf9f6}
+#capture-panel{max-width:860px;margin:auto;padding:32px 24px;color:var(--color-ink);font:16px/1.7 var(--font-body)}
+#capture-panel h1{font-size:28px}#capture-panel h2{font-size:20px}#capture-panel section{border-top:1px solid var(--color-rule);margin-top:32px;padding-top:16px}
+#capture-panel label{display:block;margin:16px 0}#capture-panel input:not([type=checkbox]),#capture-panel select{display:block;width:100%;padding:12px;margin-top:8px;border:1px solid var(--color-rule);border-radius:6px;background:var(--color-paper);color:inherit}
+#capture-panel meter{width:100%;height:24px}#capture-panel .lab-actions{display:flex;flex-wrap:wrap;gap:12px}#capture-panel p,#capture-panel pre{overflow-wrap:anywhere}#capture-panel pre{white-space:pre-wrap;font-size:13px}#capture-panel audio{width:100%}.capture-consent{font-size:14px}#level[data-clipping=true]{color:var(--color-danger);font-weight:700}#prompt{font-size:20px}#capture-panel button:disabled{cursor:not-allowed}

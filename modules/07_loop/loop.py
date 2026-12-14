@@ -14,21 +14,23 @@ import os
 import re
 import threading
 import uuid
+from copy import deepcopy
 from contextlib import contextmanager
 from functools import wraps
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
 from scipy import stats
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+SOURCE_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = Path(os.environ.get("SIGNAL_DESK_WORKSPACE") or SOURCE_ROOT).resolve()
 DATA_DIR = PROJECT_ROOT / "data"
 LOOP_DIR = DATA_DIR / "loop"
 LOOP_STATUS = LOOP_DIR / "loop_status.json"
 HISTORY_ARCHIVE_DIR = LOOP_DIR / "archive"
 HISTORY_ARCHIVE_FILE = HISTORY_ARCHIVE_DIR / "loop_history.json"
 HISTORY_ARCHIVE_AFTER_DAYS = 7
-MATRIX_DIR = DATA_DIR / "matrix"
 EXAM_DIR = DATA_DIR / "exam"
 DENOISED_DIR = DATA_DIR / "denoised"
 LISTENING_LOG = LOOP_DIR / "listening_v1.jsonl"
@@ -64,9 +66,11 @@ def _load_module(path):
     return mod
 
 
-denoise = _load_module(PROJECT_ROOT / "modules" / "05_denoise" / "denoise.py")
-evaluate = _load_module(PROJECT_ROOT / "modules" / "06_evaluate" / "evaluate.py")
-channel = _load_module(PROJECT_ROOT / "modules" / "04_channel" / "channel.py")
+denoise = _load_module(SOURCE_ROOT / "modules" / "05_denoise" / "denoise.py")
+evaluate = _load_module(SOURCE_ROOT / "modules" / "06_evaluate" / "evaluate.py")
+channel = _load_module(SOURCE_ROOT / "modules" / "04_channel" / "channel.py")
+evidence = _load_module(SOURCE_ROOT / "modules" / "08_capture" / "evidence.py")
+cohort_import = _load_module(SOURCE_ROOT / "modules" / "02_voice" / "cohort_import.py")
 
 DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash-vision-exp")
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/anthropic")
@@ -105,7 +109,7 @@ GOLDEN_BENCHMARK = {
 }
 
 # 这是工程 guardrail，不伪装成统计学显著性标准。p 值只作为旁证展示；
-# 样本数、均值、回退比例与最差常规场景共同决定是否允许晋级。
+# 样本数、均值、回退比例与最差常规样本共同决定是否允许晋级。
 GATE_POLICY = {
     "version": "denoise-pq-gate-v2",
     "min_regular_samples": 5,
@@ -131,24 +135,56 @@ def list_scenes():
     return [{"id": s["id"], "label": s["label"], "snr_db": s["snr_db"]} for s in channel.NOISE_SCENES]
 
 
+def _version_specs():
+    versions = deepcopy(VERSION_CANDIDATES)
+    config = PROJECT_ROOT / "data" / "dut_versions.json"
+    if config.is_file():
+        entries = json.loads(config.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            raise ValueError("dut_versions.json 必须为版本数组")
+        for entry in entries:
+            spec = deepcopy(entry)
+            name = spec.pop("id", "")
+            if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name):
+                raise ValueError("自定义版本 id 必须为 1–48 位字母数字、下划线或短横线")
+            if name in {v["id"] for v in VERSION_CANDIDATES}:
+                raise ValueError("不能覆盖内置 V1–V4")
+            spec.setdefault("strength", 1.0)
+            provider = denoise.get_provider(spec.get("model"))
+            provider.validate(spec)
+            identity = _dut_identity(spec)
+            spec["id"] = name + "-" + identity["fingerprint"]
+            spec["dut_identity"] = identity
+            versions.append(spec)
+    archive = LOOP_DIR / "version_specs"
+    if archive.exists():
+        for path in sorted(archive.glob("*.json")):
+            spec = json.loads(path.read_text(encoding="utf-8"))
+            if spec["id"] not in {v["id"] for v in versions}:
+                versions.append(spec)
+    return versions
+
+
 def list_versions():
-    """返回版本候选（demo：NoiseReduce 按真实降噪比例 prop_decrease 分档）。"""
-    return [
-        {
-            "id": v["id"],
-            "model": v["model"],
-            "strength": v["strength"],
-            "label": f"{v['id']} · {v['model']} · 降噪比例 {v['strength']:g}",
-        }
-        for v in VERSION_CANDIDATES
-    ]
+    ready = {row["id"]: row.get("ready", False) for row in denoise.list_models()}
+    return [{**v, "ready": bool(ready.get(v["model"])),
+             "label": f"{v['id']} · {v['model']} · 强度 {v['strength']:g}"}
+            for v in _version_specs()]
 
 
 def get_version(vid):
-    for v in VERSION_CANDIDATES:
-        if v["id"] == vid:
-            return v
-    return None
+    return next((deepcopy(v) for v in _version_specs() if v["id"] == vid), None)
+
+
+def _snapshot_version(version):
+    result = deepcopy(version)
+    current = _dut_identity({k: v for k, v in result.items() if k != "dut_identity"})
+    if result.get("dut_identity") and result["dut_identity"] != current:
+        raise RuntimeError("降噪实现或权重已变化，请创建新版本：" + result["id"])
+    result["dut_identity"] = current
+    if result["id"] not in {v["id"] for v in VERSION_CANDIDATES}:
+        _write_json_atomic(LOOP_DIR / "version_specs" / (result["id"] + ".json"), result)
+    return result
 
 
 def _load_active_cohort():
@@ -164,6 +200,12 @@ def _load_active_cohort():
         raise RuntimeError(f"固定音色 Cohort 不完整：{cohort_id}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     result = json.loads(result_path.read_text(encoding="utf-8"))
+    try:
+        source_voices = cohort_import.validate_benchmark_cohort(manifest, cohort_dir)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RuntimeError(f"固定音色来源或完整性检查失败：{exc}") from exc
+    if {f.get("file"): f.get("voice_id") for f in result.get("files", [])} != source_voices:
+        raise RuntimeError("聚类结果与原始音色清单不匹配，请重新聚类")
     manifest_items = {
         str(item.get("filename")): item for item in manifest.get("items") or []
         if item.get("status") == "ok" and item.get("filename")
@@ -223,7 +265,17 @@ def _noise_identity_for_scenes(scenes):
     return rows
 
 
+def formal_matrix_error(config):
+    matrix = config.get("matrix", {}) if isinstance(config, dict) else None
+    if not isinstance(matrix, dict) or matrix.get("source", "golden") != "golden":
+        return "此配置使用旧矩阵。请新建实验并选择固定基准，旧音频仍可在独立评测工具中分析。"
+    return None
+
+
 def _golden_benchmark_context(config=None):
+    error = formal_matrix_error(config or {})
+    if error:
+        raise ValueError(error)
     cohort = _load_active_cohort()
     matrix = (config or {}).get("matrix") or {}
     scene_ids = matrix.get("noise_scenes") or [item["id"] for item in channel.NOISE_SCENES]
@@ -297,62 +349,17 @@ def prepare_golden_matrix(config=None, progress_cb=None):
     return samples, context
 
 
-def _noise_scene_from_stem(stem):
-    m = re.search(r"__([A-Z]+)_snr", stem)
-    return m.group(1) if m else None
-
-
-def collect_matrix(config, progress_cb=None):
-    """按配置确定回归矩阵：固定 exam + 放开/固定的噪声场景。"""
-    if ((config.get("matrix") or {}).get("source") or "golden") == "golden":
-        samples, _ = prepare_golden_matrix(config, progress_cb=progress_cb)
-        return samples
-    exam = (config.get("matrix") or {}).get("exam")
-    scenes = (config.get("matrix") or {}).get("noise_scenes") or [s["id"] for s in channel.NOISE_SCENES]
-    meta = evaluate.load_channel_meta()
-    samples = []
-    for degraded in sorted(MATRIX_DIR.glob("*.wav")):
-        stem = degraded.stem
-        scene = _noise_scene_from_stem(stem)
-        if scene not in scenes:
-            continue
-        if exam and not stem.startswith(exam + "__"):
-            continue
-        clean = EXAM_DIR / f"{stem.split('__')[0]}.wav"
-        if not clean.exists():
-            continue
-        m = meta.get(degraded.name, {})
-        samples.append(
-            {
-                "scene_id": scene,
-                "noise_label": m.get("noise_label", scene),
-                "snr_db": m.get("snr_db", ""),
-                "clean": str(clean),
-                "degraded": str(degraded),
-                "stem": stem,
-            }
-        )
-    return samples
-
-
 def _dut_identity(version):
+    if version.get("dut_identity"):
+        return deepcopy(version["dut_identity"])
     model = version["model"]
-    if model == "noisereduce":
-        provenance = denoise._provider_provenance(model)
-    elif model in denoise.MODEL_FILES:
-        path = denoise.MODEL_DIR / denoise.MODEL_FILES[model]
-        provenance = {
-            "provider_version": "onnx",
-            "model_artifact": path.name,
-            "model_artifact_sha256": _sha256_file(path) if path.is_file() else "",
-        }
-    else:
-        provenance = {"provider_version": "unknown", "model_artifact": model, "model_artifact_sha256": ""}
+    provenance = denoise._provider_provenance(model)
     payload = {
         "schema_version": ASSET_IDENTITY_SCHEMA,
         "impl_version": DENOISE_IMPL_VERSION,
         "model": model,
         "strength": version.get("strength"),
+        "parameters": {k: v for k, v in version.items() if k not in ("id", "model", "strength", "label", "ready", "dut_identity")},
         "provider_version": provenance.get("provider_version") or "",
         "model_artifact": provenance.get("model_artifact") or "",
         "model_artifact_sha256": provenance.get("model_artifact_sha256") or "",
@@ -398,7 +405,7 @@ def _denoise_output_reusable(sample, version):
 def _write_json_atomic(path, payload):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    tmp = path.with_name(f".write-{uuid.uuid4().hex}.tmp")
     try:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
@@ -419,18 +426,28 @@ def ensure_denoised(samples, version, progress_cb=None):
         return {"created": 0}
     if progress_cb:
         progress_cb(0, len(missing), f"降噪补齐（{version['id']}）…")
+    # A session contains immutable model weights. Each clip resets the stream caches.
+    model = version["model"]
+    session = None
+    if len(missing) > 1 and (model in denoise.MODEL_FILES or denoise._adapter(model)):
+        session = denoise.load_model(model)[0]
     for i, s in enumerate(missing, 1):
         output = _denoised_path(s, version)
         output.parent.mkdir(parents=True, exist_ok=True)
         expected = _expected_denoise_identity(s, version)
-        temp_output = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.tmp.wav")
+        if version.get("dut_identity"):
+            _snapshot_version(version)
+        temp_output = output.with_name(f".round-{uuid.uuid4().hex}.wav")
         try:
             result = denoise.process(
                 s["degraded"], temp_output,
-                {"model": version["model"], "strength": version["strength"]},
+                {k: v for k, v in version.items() if k != "dut_identity"},
+                **({"session":session} if session is not None else {}),
             )
             if result.get("status") != "ok":
                 raise RuntimeError(result.get("message") or f"{version['id']} 降噪失败")
+            if version.get("dut_identity"):
+                _snapshot_version(version)
             os.replace(temp_output, output)
             _write_json_atomic(_denoise_identity_sidecar(output), expected)
         finally:
@@ -441,8 +458,8 @@ def ensure_denoised(samples, version, progress_cb=None):
     return {"created": len(missing)}
 
 
-def judge(baseline_pqs, candidate_pqs, flags):
-    """工程晋级判定：均值上行不能掩盖多数场景回退。"""
+def judge(baseline_pqs, candidate_pqs, flags, *, scene_ids=None):
+    """以配对音色与场景样本计算 Gate；另计出现回退的常规场景数。"""
     reg_base = [b for b, f in zip(baseline_pqs, flags) if f]
     reg_cand = [c for c, f in zip(candidate_pqs, flags) if f]
     ext_base = [b for b, f in zip(baseline_pqs, flags) if not f]
@@ -464,6 +481,10 @@ def judge(baseline_pqs, candidate_pqs, flags):
     reg_deltas = [float(c - b) for b, c, f in zip(baseline_pqs, candidate_pqs, flags) if f]
     extreme_bypass = bool(ext_base) and ext_delta < -0.05
     reg_retreat = int(sum(1 for b, c, f in zip(baseline_pqs, candidate_pqs, flags) if f and c < b))
+    affected_scenes = None
+    if scene_ids is not None:
+        affected_scenes = len({scene for scene, b, c, regular in zip(scene_ids, baseline_pqs, candidate_pqs, flags, strict=True)
+                               if regular and c < b})
     retreat_ratio = reg_retreat / len(reg_deltas) if reg_deltas else 1.0
     worst_delta = min(reg_deltas) if reg_deltas else None
     checks = [
@@ -483,14 +504,14 @@ def judge(baseline_pqs, candidate_pqs, flags):
         },
         {
             "id": "retreat_ratio",
-            "label": "常规场景回退比例",
+            "label": "常规样本回退比例",
             "pass": retreat_ratio <= GATE_POLICY["max_regular_retreat_ratio"],
             "actual": round(retreat_ratio, 4),
             "threshold": f"<={GATE_POLICY['max_regular_retreat_ratio']:.0%}",
         },
         {
             "id": "worst_delta",
-            "label": "最差常规场景 ΔPQ",
+            "label": "最差常规样本 ΔPQ",
             "pass": worst_delta is not None and worst_delta >= GATE_POLICY["min_regular_worst_delta"],
             "actual": round(worst_delta, 4) if worst_delta is not None else None,
             "threshold": f">={GATE_POLICY['min_regular_worst_delta']:+.2f}",
@@ -504,7 +525,7 @@ def judge(baseline_pqs, candidate_pqs, flags):
         elif reg_retreat == 0:
             verdict = "全绿晋级"
         else:
-            verdict = f"整体晋级（{reg_retreat} 场景回退）"
+            verdict = f"整体晋级（{reg_retreat} 个常规样本回退）"
     else:
         verdict = "回滚"
 
@@ -516,6 +537,7 @@ def judge(baseline_pqs, candidate_pqs, flags):
         "n_regular": len(reg_base),
         "n_extreme": len(ext_base),
         "regular_retreat": reg_retreat,
+        "regular_retreat_scene_count": affected_scenes,
         "regular_retreat_ratio": round(retreat_ratio, 4),
         "regular_worst_delta": round(worst_delta, 4) if worst_delta is not None else None,
         "gate_status": "conditional" if regular_pass and extreme_bypass else "promoted" if regular_pass else "rejected",
@@ -775,11 +797,15 @@ def record_listening(run_id, pair, pick, note=""):
 
 def run_round(config, progress_cb=None):
     """跑一轮：补齐降噪 → 评测 → 归因 → 判定 → 决策建议。"""
-    samples = collect_matrix(config, progress_cb=progress_cb)
+    error = formal_matrix_error(config)
+    if error:
+        return {"status": "error", "message": error}
+    versions = {v["id"]: v for v in _version_specs()}
+    baseline_v = _snapshot_version(versions[config["baseline"]]) if config["baseline"] in versions else None
+    candidate_v = _snapshot_version(versions[config["candidate"]]) if config["candidate"] in versions else None
+    samples, context = prepare_golden_matrix(config, progress_cb=progress_cb)
     if not samples:
         return {"status": "error", "message": "矩阵里没有样本，请先在 04 生成对应退化 wav。"}
-    baseline_v = get_version(config["baseline"])
-    candidate_v = get_version(config["candidate"])
     if not baseline_v or not candidate_v:
         return {"status": "error", "message": "版本不存在，请检查 baseline / candidate。"}
     if baseline_v["id"] == candidate_v["id"]:
@@ -794,12 +820,8 @@ def run_round(config, progress_cb=None):
     unique = list(dict.fromkeys(files))
     if progress_cb:
         progress_cb(0, len(unique), "评测中…")
-    if ((config.get("matrix") or {}).get("source") or "golden") == "golden":
-        context = _golden_benchmark_context(config)
-        scores, _ = _score_files_cached(unique, context["root"] / "scores.json", progress_cb=progress_cb)
-    else:
-        predictor = evaluate.load_predictor()
-        scores = evaluate.score_files(predictor, unique, batch_size=4, progress_cb=progress_cb)
+    evaluator = _evaluator_cache_signature()
+    scores, _ = _score_files_cached(unique, context["root"] / "scores.json", progress_cb, evaluator=evaluator)
 
     rows = []
     base_pqs, cand_pqs, flags = [], [], []
@@ -855,15 +877,19 @@ def run_round(config, progress_cb=None):
     if len(rows) != len(samples):
         raise RuntimeError(f"完整矩阵应有 {len(samples)} 行，实际只得到 {len(rows)} 行评分。")
 
-    judge_report = judge(base_pqs, cand_pqs, flags)
+    judge_report = judge(base_pqs, cand_pqs, flags, scene_ids=[row["scene_id"] for row in rows])
     # 按 SNR 降序（安静在前）
     rows.sort(key=lambda r: (-(float(r["snr_db"]) if r["snr_db"] not in ("", None) else -999.0)))
     return {
         "status": "ok",
+        "evidence_tier": evidence.SYNTHETIC_TTS,
+        "matrix_fingerprint": context["fingerprint"],
+        "evaluator": evaluator,
         "baseline": baseline_v["id"],
         "candidate": candidate_v["id"],
         "baseline_model": baseline_v["model"],
         "candidate_model": candidate_v["model"],
+        "version_specs": {"baseline": baseline_v, "candidate": candidate_v},
         "baseline_strength": baseline_v["strength"],
         "candidate_strength": candidate_v["strength"],
         "rows": rows,
@@ -928,6 +954,8 @@ def _infer_baseline_origin(state):
             "from_version": accepted.get("baseline"),
             "established_at": accepted.get("time"),
             "benchmark_id": (state.get("benchmark") or GOLDEN_BENCHMARK)["id"],
+            "evidence_tier": accepted.get("evidence_tier"),
+            **{key: accepted[key] for key in ("matrix_fingerprint", "evaluator", "version_specs") if key in accepted},
         }
     return {
         "type": "legacy",
@@ -982,7 +1010,7 @@ def _history_summary(round_item):
     """Keep the visible archive index compact; full rows remain in the local file."""
     return {
         key: round_item.get(key)
-        for key in ("round", "experiment_id", "time", "baseline", "candidate", "decision", "judge")
+        for key in ("round", "experiment_id", "time", "baseline", "candidate", "evidence_tier", "decision", "judge")
         if key in round_item
     }
 
@@ -1126,7 +1154,7 @@ def start_new_experiment(state):
     # evaluated_versions belongs to one experiment, while rounds/changelog are the
     # durable ledger. A blank experiment must not inherit the previous run's pool.
     fresh["evaluated_versions"] = []
-    fresh["experiment_id"] = f"exp-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    fresh["experiment_id"] = f"exp-{uuid.uuid4().hex}"
     return fresh
 
 
@@ -1438,11 +1466,11 @@ def build_version_summary(state, preview=None):
 def _file_cache_signature(path):
     path = Path(path)
     stat = path.stat()
-    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "sha256": _sha256_file(path)}
+    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "sha256": _sha256_file(path, memoize=False)}
 
 
 def _evaluator_cache_signature():
-    """Checkpoint content identity. Hashed only during scoring, not homepage polls."""
+    """Identify the evaluator used for scoring and validating a saved ranking."""
     payload = {
         "schema_version": ASSET_IDENTITY_SCHEMA,
         "impl_version": EVALUATE_IMPL_VERSION,
@@ -1452,6 +1480,10 @@ def _evaluator_cache_signature():
         "size": None,
         "mtime_ns": None,
     }
+    try:
+        payload["provider_version"] = metadata.version("audiobox-aesthetics")
+    except metadata.PackageNotFoundError:
+        payload["provider_version"] = None
     checkpoint = evaluate.get_checkpoint()
     if not checkpoint:
         return payload
@@ -1476,9 +1508,15 @@ def _score_cache_entries(item):
     return []
 
 
+def _same_audio(stored, current):
+    # Timestamps may change on restore. Only a verified digest and length identify audio.
+    return bool(stored and current.get("sha256") and stored.get("sha256") == current["sha256"]
+                and current.get("size") is not None and stored.get("size") == current["size"])
+
+
 def _lookup_cached_scores(item, signature, evaluator):
     for entry in _score_cache_entries(item):
-        if entry.get("signature") == signature and entry.get("evaluator") == evaluator and entry.get("scores"):
+        if _same_audio(entry.get("signature"), signature) and entry.get("evaluator") == evaluator and entry.get("scores"):
             return entry["scores"]
     return None
 
@@ -1488,7 +1526,7 @@ def _store_cached_scores(cache, path, signature, evaluator, scores):
     record = {"signature": signature, "evaluator": evaluator, "scores": scores}
     replaced = False
     for index, entry in enumerate(versions):
-        if entry.get("evaluator") == evaluator and entry.get("signature") == signature:
+        if entry.get("evaluator") == evaluator and _same_audio(entry.get("signature"), signature):
             versions[index] = record
             replaced = True
             break
@@ -1497,7 +1535,7 @@ def _store_cached_scores(cache, path, signature, evaluator, scores):
     cache[path] = {"versions": versions}
 
 
-def _score_files_cached(files, cache_path, progress_cb=None):
+def _score_files_cached(files, cache_path, progress_cb=None, *, evaluator=None):
     """AudioBox cache keyed by audio content plus the evaluator asset identity."""
     cache = {}
     if cache_path.exists():
@@ -1507,7 +1545,7 @@ def _score_files_cached(files, cache_path, progress_cb=None):
             cache = {}
     results = {}
     missing = []
-    evaluator_signature = _evaluator_cache_signature()
+    evaluator_signature = evaluator or _evaluator_cache_signature()
     for raw in files:
         path = str(Path(raw))
         signature = _file_cache_signature(path)
@@ -1520,7 +1558,7 @@ def _score_files_cached(files, cache_path, progress_cb=None):
         expected_signatures = {path: _file_cache_signature(path) for path in missing}
         if progress_cb:
             progress_cb(0, len(missing), f"加载 AudioBox · 待评测 {len(missing)} 条")
-        predictor = evaluate.load_predictor()
+        predictor = evaluate.load_predictor(evaluator_signature["checkpoint"])
         fresh = evaluate.score_files(predictor, missing, batch_size=4, progress_cb=progress_cb)
         absent = [path for path in missing if path not in fresh]
         if absent:
@@ -1528,6 +1566,8 @@ def _score_files_cached(files, cache_path, progress_cb=None):
         changed = [path for path in missing if _file_cache_signature(path) != expected_signatures[path]]
         if changed:
             raise RuntimeError(f"评分期间音频被改写，已拒绝写入缓存：{changed[0]}")
+        if _evaluator_cache_signature() != evaluator_signature:
+            raise RuntimeError("评分期间评测模型已变化，请重新运行。")
         for path in missing:
             scores = fresh[path]
             results[path] = scores
@@ -1550,7 +1590,7 @@ def run_version_tournament(config=None, progress_cb=None):
     """Run all V1-V4 on the same 26 voices × fixed scenes benchmark."""
     effective = config or DEFAULT_CONFIG
     samples, context = prepare_golden_matrix(effective, progress_cb=progress_cb)
-    versions = [get_version(item["id"]) for item in VERSION_CANDIDATES]
+    versions = [_snapshot_version(item) for item in VERSION_CANDIDATES]
     for version in versions:
         ensure_denoised(samples, version, progress_cb=progress_cb)
 
@@ -1559,7 +1599,9 @@ def run_version_tournament(config=None, progress_cb=None):
         files.extend([sample["clean"], sample["degraded"]])
         files.extend(str(_denoised_path(sample, version)) for version in versions)
     unique = list(dict.fromkeys(files))
-    scores, scored_now = _score_files_cached(unique, context["root"] / "scores.json", progress_cb=progress_cb)
+    evaluator = _evaluator_cache_signature()
+    scores, scored_now = _score_files_cached(unique, context["root"] / "scores.json", progress_cb, evaluator=evaluator)
+    identity = _tournament_identity(versions, evaluator)
 
     rows = []
     for sample in samples:
@@ -1597,7 +1639,8 @@ def run_version_tournament(config=None, progress_cb=None):
         })
     summary = build_version_summary({"baseline": "v1", "rounds": pseudo_rounds})
     result = {
-        "status": "ok", "mode": "version_tournament", "schema_version": 1,
+        "status": "ok", "mode": "version_tournament", "schema_version": 2,
+        "model_identity": identity,
         "benchmark_id": GOLDEN_BENCHMARK["id"], "fingerprint": context["fingerprint"],
         "cohort_id": context["cohort_id"], "voices": len(context["voices"]),
         "scenes": len(context["scenes"]), "samples": len(rows),
@@ -1605,46 +1648,42 @@ def run_version_tournament(config=None, progress_cb=None):
         "version_summary": summary, "rows": rows,
         "completed_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
-    result_path = context["root"] / "tournament_result.json"
-    tmp = result_path.with_name(f".{result_path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, result_path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    result_path = _tournament_path(context, identity)
+    _write_json_atomic(result_path, result)
     result["result_path"] = str(result_path)
     return result
+
+
+def _tournament_identity(versions, evaluator):
+    return {"dut": {v["id"]: _dut_identity(v) for v in versions}, "evaluator": evaluator}
+
+
+def _tournament_path(context, identity):
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
+    return context["root"] / f"tournament_result-{digest}.json"
 
 
 def load_version_tournament(config=None):
     try:
         context = _golden_benchmark_context(config or DEFAULT_CONFIG)
-        path = context["root"] / "tournament_result.json"
-        if not path.exists():
+        saved = list(context["root"].glob("tournament_result*.json"))
+        if not saved:
             return None
+        identity = _tournament_identity(VERSION_CANDIDATES, _evaluator_cache_signature())
+        path = _tournament_path(context, identity)
+        if not path.exists():
+            latest = max(saved, key=lambda p: (p.stat().st_mtime_ns, p.name))
+            return {"status": "historical", "historical_path": str(latest), "version_summary": {
+                "status": "historical", "shared_samples": 0, "scenes": [],
+                "message": "已有排名来自旧模型或缺少模型身份，请重新运行四版本评测。",
+            }}
         result = json.loads(path.read_text(encoding="utf-8"))
-        if result.get("fingerprint") != context["fingerprint"]:
+        if result.get("fingerprint") != context["fingerprint"] or result.get("model_identity") != identity:
             return None
         # Stored rows are the durable evidence. Rebuild derived presentation data
         # on read so UI/weighting fixes never require rerunning 806 audio scores.
         rows = result.get("rows") or []
         if rows:
-            # Older saved tournaments did score the 26 clean voices but did not
-            # copy clean PQ into every matrix row. Recover it from the score cache.
-            try:
-                score_cache = json.loads((context["root"] / "scores.json").read_text(encoding="utf-8"))
-            except Exception:
-                score_cache = {}
-            for row in rows:
-                if row.get("clean_pq") is not None:
-                    continue
-                clean_path = VOICE_COHORTS_DIR / Path(str(row.get("cohort_id") or "")).name / "audio" / Path(str(row.get("clean_file") or "")).name
-                cached = score_cache.get(str(clean_path)) or {}
-                entries = _score_cache_entries(cached)
-                score = (entries[-1].get("scores") if entries else {}) or {}
-                if score.get("pq") is not None:
-                    row["clean_pq"] = score["pq"]
             pseudo_rounds = [
                 {
                     "baseline": "v1",
@@ -1680,6 +1719,8 @@ def build_markdown(state):
         lines.append(f"- 结论：{state['conclusion']}")
     summary = state.get("version_summary") or build_version_summary(state)
     recommendation = summary.get("recommendation") or {}
+    if summary.get("message"):
+        lines.append(f"- 四版本排名：{summary['message']}")
     if recommendation:
         lines.extend([
             "",
@@ -1700,7 +1741,14 @@ def build_markdown(state):
         d = r.get("decision") or {}
         lines.append(f"## 第 {r.get('round')} 轮 · {r.get('baseline')} vs {r.get('candidate')}")
         lines.append(f"- 实验：{r.get('experiment_id') or '未记录'} · Run：{r.get('run_id') or '未记录'} · 时间：{r.get('time') or '未记录'}")
+        if r.get("matrix_fingerprint"):
+            lines.append(f"- 矩阵指纹：{r['matrix_fingerprint']} · 评测模型 SHA-256：{(r.get('evaluator') or {}).get('sha256')}")
+            for role, spec in (r.get("version_specs") or {}).items():
+                lines.append(f"- {role} DUT：{(spec.get('dut_identity') or {}).get('fingerprint')}")
+        lines.append(f"- 证据范围：{r.get('evidence_tier') or '历史记录未标注'}")
         lines.append(f"- 判定：**{j.get('verdict')}**（常规 Δ={j.get('regular_delta')}，p={j.get('regular_p')}，极端 Δ={j.get('extreme_delta')}）")
+        if j.get("regular_retreat_scene_count") is not None:
+            lines.append(f"- 常规回退：{j['regular_retreat']} 个音色×场景样本，涉及 {j['regular_retreat_scene_count']} 个场景")
         if d:
             lines.append(f"- 建议：{d.get('action')} {d.get('model') or ''} —— {d.get('hypothesis')}")
         rows = r.get("rows") or []
@@ -1762,7 +1810,7 @@ def export_report_excel(state, out_path):
         ("状态", state.get("status")),
         ("结论", state.get("conclusion")),
         ("跨版本工程推荐", recommendation.get("version")),
-        ("推荐原因", recommendation.get("reason")),
+        ("推荐原因", summary.get("message") or recommendation.get("reason")),
         ("公平比较样本", summary.get("shared_samples")),
         ("已确认轮次", len(state.get("rounds") or [])),
     ]
@@ -1771,9 +1819,9 @@ def export_report_excel(state, out_path):
         overview.append(list(row))
 
     rounds_sheet = workbook.create_sheet("轮次")
-    rounds_sheet.append(["轮次", "实验 ID", "Run ID", "时间", "基准版本", "候选版本", "常规平均 ΔPQ", "常规 p 值", "极端平均 ΔPQ", "工程判定", "处理动作", "说明"])
+    rounds_sheet.append(["轮次", "实验 ID", "Run ID", "时间", "基准版本", "候选版本", "常规平均 ΔPQ", "常规 p 值", "极端平均 ΔPQ", "工程判定", "处理动作", "说明", "矩阵指纹", "评分器 SHA-256", "基准 DUT 指纹", "候选 DUT 指纹", "证据 tier"])
     samples_sheet = workbook.create_sheet("样本明细")
-    samples_sheet.append(["轮次", "实验 ID", "Run ID", "场景", "参考环境声级（约 dB，非实测）", "仿真 SNR dB", "音色", "样本 ID", "当前版本 PQ", "待验证版本 PQ", "新版−当前 ΔPQ", "判读"])
+    samples_sheet.append(["轮次", "实验 ID", "Run ID", "场景", "参考环境声级（约 dB，非实测）", "仿真 SNR dB", "音色", "样本 ID", "当前版本 PQ", "待验证版本 PQ", "新版−当前 ΔPQ", "判读", "证据 tier"])
     scene_by_id = {item["id"]: item for item in channel.NOISE_SCENES}
     scene_by_label = {item["label"]: item for item in channel.NOISE_SCENES}
 
@@ -1787,11 +1835,16 @@ def export_report_excel(state, out_path):
     for round_item in state.get("rounds") or []:
         judge = round_item.get("judge") or {}
         decision = round_item.get("decision") or {}
+        specs = round_item.get("version_specs") or {}
+        baseline_dut = (specs.get("baseline") or {}).get("dut_identity") or {}
+        candidate_dut = (specs.get("candidate") or {}).get("dut_identity") or {}
         rounds_sheet.append([
             round_item.get("round"), round_item.get("experiment_id"), round_item.get("run_id"), round_item.get("time"),
             round_item.get("baseline"), round_item.get("candidate"), number(judge.get("regular_delta")),
             number(judge.get("regular_p")), number(judge.get("extreme_delta")), judge.get("verdict"),
             decision.get("action"), decision.get("reason") or decision.get("hypothesis"),
+            round_item.get("matrix_fingerprint"), (round_item.get("evaluator") or {}).get("sha256"),
+            baseline_dut.get("fingerprint"), candidate_dut.get("fingerprint"), round_item.get("evidence_tier"),
         ])
         for row in round_item.get("rows") or []:
             baseline_pq = number(row.get("baseline_pq"))
@@ -1805,6 +1858,7 @@ def export_report_excel(state, out_path):
                 round_item.get("round"), round_item.get("experiment_id"), round_item.get("run_id"),
                 row.get("noise_label") or row.get("scene_id"), scene.get("level_db"), row.get("snr_db"),
                 row.get("voice_name") or row.get("voice_id"), row.get("stem"), baseline_pq, candidate_pq, delta, verdict,
+                round_item.get("evidence_tier"),
             ])
 
     header_fill = PatternFill("solid", fgColor="252A27")

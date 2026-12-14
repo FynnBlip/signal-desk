@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>操作演示 · 通话评测实验室</title>
+  <link rel="stylesheet" href="lab.css?v=20261023-coach">
+  <link rel="stylesheet" href="demo.css?v=20261023-coach">
+  <script src="demo.js?v=20261023-coach" defer></script>
+<link rel="stylesheet" href="/interface.css?v=2">
+</head>
+<body class="lab-shell demo-shell">
+  <aside aria-label="演示导航">
+    <div class="brand"><b class="logo">话</b><strong>通话评测实验室<small>操作演示 · 预设示例</small></strong></div>
+    <nav class="side-links">
+      <a class="nav-item" href="#choose">选择示例版本</a>
+      <a class="nav-item" href="#result">结论与证据</a>
+      <a class="nav-item" href="#decision">Gate 与人工决策</a>
+      <a class="nav-item" href="#history">演练记录</a>
+    </nav>
+    <p class="lab-preview-label">演示决定只保存在本标签页。<br>正式基准与实验历史不受影响。</p>
+    <a class="nav-item" href="/">退出演示，返回工作台 ↗</a>
+  </aside>
+  <main>
+    <div class="demo-notice" role="note"><strong>操作演示 · 所有分数与判定均为预设示例</strong><p>这里帮助你理解“候选相对基准表现如何 → 是否值得晋级”。无需 Key、模型或音频，不进行推理，不调用正式实验 API。</p></div>
+    <p id="demoStorage" role="status"></p>
+    <nav class="demo-steps" aria-label="演练步骤"><span>1 选择版本</span><span>2 查看证据</span><span>3 人工决策</span></nav>
+    <section id="labPanel" aria-live="polite"></section>
+    <noscript><h1>启用 JavaScript 后开始演示</h1><p>演示在本标签页中运行。你也可以先阅读 <a href="setup.html">首次使用指南</a>。</p></noscript>
+    <dialog id="demoConfirm" aria-labelledby="demoConfirmTitle">
+      <h2 id="demoConfirmTitle">确认演示决定</h2><p id="demoConfirmText"></p>
+      <p>仅记录这次演练，不会修改正式版本或实验。</p>
+      <div class="lab-actions"><button type="button" class="lab-secondary" id="demoDismiss">返回复核</button><button type="button" class="lab-primary" id="demoCommit">确认演示决定</button></div>
+    </dialog>
+  </main>
+</body>
+</html>

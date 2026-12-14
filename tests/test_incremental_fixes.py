@@ -98,17 +98,61 @@ class PreviewRecoveryTests(unittest.TestCase):
             stack.enter_context(patch.object(main.loop, "save_status", side_effect=save))
             stack.enter_context(patch.object(main.loop, "list_versions", return_value=[{"id": "v1"}, {"id": "v2"}]))
             with patch.object(Path, "unlink", side_effect=PermissionError("fixture cleanup failure")):
-                main.loop_apply(LoopApplyRequest(decision={"action": "reject"}))
+                main.loop_apply(LoopApplyRequest(experiment_id="e", run_id="r", decision={"action": "reject"}))
             self.assertTrue(path.exists())
             self.assertEqual(state["processed_preview"]["run_id"], "r")
             main._restore_loop_preview()
             self.assertEqual(main.LOOP_JOB["state"], "idle")
 
+    def test_stale_tabs_and_simultaneous_confirmations(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from fastapi.testclient import TestClient
+
+        job = self.preview()
+        decision = {"action": "accept", "allowed_actions": {"actions": ["accept"]}}
+        job["result"].update(decision=decision, judge={"promoted": True}, evidence_tier="synthetic_tts",
+                             matrix_fingerprint="matrix", evaluator={"sha256": "model"})
+        state = {"experiment_id": "e", "baseline": "v1", "candidate": "v2", "rounds": []}
+        valid = {"experiment_id": "e", "run_id": "r", "decision": {"action": "accept"}}
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root = Path(temp)
+            stack.enter_context(patch.object(main, "LOOP_JOB", job))
+            stack.enter_context(patch.object(main, "LOOP_PREVIEW_SNAPSHOT", root / "preview.json"))
+            stack.enter_context(patch.object(main, "LOOP_BLIND_ASSIGNMENTS", {}))
+            stack.enter_context(patch.object(main.loop, "LOOP_STATUS", root / "state.json"))
+            stack.enter_context(patch.object(main.loop, "list_versions", return_value=[{"id": "v1"}, {"id": "v2"}]))
+            main.loop.save_status(state)
+            main._save_loop_preview(job)
+            original = main.LOOP_PREVIEW_SNAPSHOT.read_bytes()
+            client = TestClient(main.app)
+            endpoint = "/api/loop/apply"
+            self.assertEqual(client.post(endpoint, json={"decision": decision}).status_code, 422)
+            for action in ("accept", "reject"):
+                for other in ({"experiment_id": "previous"}, {"run_id": "previous"}):
+                    response = client.post(endpoint, json={**valid, **other, "decision": {"action": action}})
+                    self.assertEqual(response.json()["status"], "error")
+            self.assertEqual(main.LOOP_PREVIEW_SNAPSHOT.read_bytes(), original)
+            self.assertEqual(main.loop.load_status()["rounds"], [])
+            barrier = Barrier(2)
+
+            def submit():
+                barrier.wait(timeout=5)
+                return client.post(endpoint, json=valid).json()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(submit) for _ in range(2)]
+                replies = [f.result(timeout=10) for f in futures]
+            self.assertEqual(sum(reply.get("status") == "error" for reply in replies), 1)
+            self.assertEqual([r["run_id"] for r in main.loop.load_status()["rounds"]], ["r"])
+            self.assertFalse(main.LOOP_PREVIEW_SNAPSHOT.exists())
+            self.assertEqual(job["state"], "idle")
+
     def test_save_failure_keeps_unprocessed_preview(self):
         preview = self.preview()
-        with patch.object(main, "LOOP_JOB", preview), patch.object(main.loop, "load_status", return_value={"baseline": "v1", "candidate": "v2"}), patch.object(main.loop, "list_versions", return_value=[]), patch.object(main.loop, "save_status", side_effect=PermissionError("fixture state write failure")), patch.object(main, "_discard_loop_preview") as cleanup:
+        with patch.object(main, "LOOP_JOB", preview), patch.object(main.loop, "load_status", return_value={"experiment_id": "e", "baseline": "v1", "candidate": "v2"}), patch.object(main.loop, "list_versions", return_value=[]), patch.object(main.loop, "save_status", side_effect=PermissionError("fixture state write failure")), patch.object(main, "_discard_loop_preview") as cleanup:
             with self.assertRaises(PermissionError):
-                main.loop_apply(LoopApplyRequest(decision={"action": "reject"}))
+                main.loop_apply(LoopApplyRequest(experiment_id="e", run_id="r", decision={"action": "reject"}))
             cleanup.assert_not_called()
             self.assertEqual(main.LOOP_JOB["result"]["run_id"], "r")
 

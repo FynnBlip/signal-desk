@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>真机采集 · 通话评测实验室</title><link rel="stylesheet" href="/lab.css"><link rel="stylesheet" href="/capture.css"><link rel="stylesheet" href="/interface.css?v=2">
+</head>
+<body><main id="capture-panel"><a href="/">← 返回工作台</a><h1>真机采集</h1><p>真实设备录音只作旁证，不参与版本晋级或回滚。分级描述采集条件，不是语音质量评分。</p>
+<section><h2>设备与录前检查</h2><label>配对 token（本机未配置时留空）<input id="token" type="password" autocomplete="off"></label><p>token 仅保留在本页内存，不放入网址或录音记录。</p>
+<label>匿名说话人代号<input id="speaker" value="SPK-01" maxlength="32"></label>
+<label>输入链路（用户声明）<select id="route"><option value="unknown">尚未确认</option value="phone_internal">手机内置麦克风</option><option value="wired_headset">有线耳机</option><option value="bluetooth_hfp">蓝牙 HFP（未验证）</option><option value="bluetooth_le">蓝牙 LE（未验证）</option><option value="usb_mic">USB 麦克风</option></select></label>
+<label class="capture-consent"><input id="consent" type="checkbox">录音者已知情，同意录音并保存在这台服务电脑上；不自动公开或上传第三方。</label>
+<button id="check" class="lab-secondary">打开麦克风，检查电平</button><p id="settings">尚未打开麦克风。请在 HTTPS 或 localhost 安全上下文中使用。</p><meter id="meter" min="0" max="1" value="0" aria-label="输入峰值"></meter><p id="level" role="status">先说一句话，确认电平不过低、不削波，再录制。</p></section>
+<section><h2>逐段录制</h2><label>当前脚本<select id="script" disabled></select></label><p id="prompt"></p><p>每段单独开始与停止，再切换脚本。段序和采集帧区间保存在结果中；不会自动核验你实际朗读的内容。</p><div class="lab-actions"><button id="start" class="lab-primary" disabled>开始这一段</button><button id="stop" class="lab-secondary" disabled>停止这一段</button><button id="finish" class="lab-secondary" disabled>封存本次采集</button><button id="close" class="lab-secondary" disabled>关闭麦克风</button></div><p id="status" role="status">尚未采集</p><ol id="segments"></ol></section>
+<section><h2>封存结果</h2><p id="result">未封存。缺少完整性证据时不会获得 grade_a；有分片缺失时只保留原始分片，不生成连续 WAV。</p><audio id="audio" controls hidden></audio><details><summary>查看来源与完整性记录</summary><pre id="details"></pre></details><p>蓝牙链路仅为用户声明，页面不能认证 HFP。手机、蓝牙和 iOS 的实际兼容性仍需各自验证。</p><a href="/capture.html">重新打开页面，开始新会话</a></section></main><script src="/capture.js"></script></body></html>

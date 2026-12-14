@@ -1700,7 +1700,7 @@
           <details class="cohort-local">
             <summary>已有本地 WAV？展开旧目录模式</summary>
             <div class="cohort-local-body">
-              <div class="field"><label for="vFolder">本地样本目录 <small>此模式无法自动判断是否为不同音色</small></label><input id="vFolder" type="text" value="D:\通话评测agent\signal-desk\data\exam"></div>
+              <div class="field"><label for="vFolder">本地样本目录 <small>此模式无法自动判断是否为不同音色</small></label><input id="vFolder" type="text" placeholder="填写本机 WAV 文件夹的绝对路径"></div>
               <div class="tool-action-row"><button class="btn-ghost" id="vLocalBtn" onclick="analyzeVoice()">聚类本地目录</button></div>
             </div>
           </details>
@@ -1776,19 +1776,22 @@
       <div class="card">
         <div class="top"><div><span class="num">噪声场景</span><h2>选择要测试的噪声</h2></div><span class="badge on">点击方块切换 · 置灰即跳过</span></div>
         <div class="noise-grid" id="noiseGrid"></div>
-        <p class="muted-sm" style="margin-top:2px">颜色越深越吵 · 地铁为 90dB 实验室档 · 点「▶ 试听」预览噪声</p>
+        <p class="muted-sm" style="margin-top:2px">点「试听」听场景，点卡片选择或跳过。</p>
       </div>
 
       <!-- 输入与编解码 -->
       <div class="card">
-        <div class="top"><div><span class="num">输入与编解码</span><h2>Opus 编解码</h2></div><span class="badge on">可运行</span></div>
+        <div class="top"><div><span class="num">通话传输</span><h2>选择音频与带宽</h2></div></div>
         <div class="grid-2">
-          <div class="field"><label for="chInput">输入 wav（data/exam）</label><select id="chInput"></select></div>
+          <div class="field"><label for="chInput">输入音频</label><select id="chInput"></select></div>
           <div class="field"><label for="chBandwidth">带宽档</label><select id="chBandwidth" onchange="onBandwidthChange()"></select></div>
         </div>
-        <div class="field"><label>自动参数</label><div class="muted-sm" id="chAutoHint">码率按带宽自动锁定 · VBR</div></div>
-        <div class="field"><label for="chSeed">seed</label><input id="chSeed" type="number" value="42"></div>
-        <div style="display:flex;align-items:center;gap:12px;"><button class="btn-primary" id="chBtn" onclick="runChannel()">施加信道</button><span class="muted-sm">噪声 + 编解码 → degraded wav · 落盘 data/matrix/</span></div>
+        <details class="tool-context-details"><summary>高级参数与文件位置</summary>
+          <div class="field"><label>Opus 自动参数</label><div class="muted-sm" id="chAutoHint">码率按带宽自动锁定 · VBR</div></div>
+          <div class="field"><label for="chSeed">随机种子（seed）</label><input id="chSeed" type="number" value="42"></div>
+          <p class="muted-sm">从 data/exam/ 读取 WAV；处理结果保存到 data/matrix/。</p>
+        </details>
+        <button class="btn-primary" id="chBtn" onclick="runChannel()">生成通话音频</button>
       </div>
       <div id="chResult"></div>
     </div>
@@ -2680,7 +2683,7 @@ async function runChannel(){
     if(d.status!=="ok"){ document.getElementById("chResult").innerHTML=`<div class="panel"><div class="warn">${esc(d.message||"失败")}</div></div>`; return; }
     renderChannelResults(d);
   }catch(e){ document.getElementById("chResult").innerHTML=`<div class="panel"><div class="warn">调用失败：${esc(e.message)}</div></div>`; }
-  finally{ btn.disabled=false; btn.textContent="施加信道"; }
+  finally{ btn.disabled=false; btn.textContent="生成通话音频"; }
 }
 function renderChannelResults(d){
   const okRuns = d.runs.filter(x=>x.status==="ok");
@@ -2717,10 +2720,10 @@ function renderDenoiseControls(){
   const inp = document.getElementById("dnInput");
   inp.innerHTML = dnInputs.length
     ? dnInputs.map(x=>`<option value="${esc(x.path)}">${esc(x.name)}</option>`).join("")
-    : `<option value="">暂无 degraded wav（请先跑 04）</option>`;
+    : `<option value="">暂无输入，请先进行信道仿真</option>`;
   const model = document.getElementById("dnModel");
   model.innerHTML = dnModels.length
-    ? dnModels.map(x=>`<option value="${esc(x.id)}" ${x.id==="gtcrn"?"selected":""}>${esc(x.name)}${x.ready?"":"（未就绪）"}</option>`).join("")
+    ? dnModels.map(x=>`<option value="${esc(x.id)}" ${x.id===dnModels.find(m=>m.ready)?.id?"selected":""}>${esc(x.name)}${x.ready?"":"（未就绪）"}</option>`).join("")
     : `<option value="">暂无模型</option>`;
 }
 function setToolSemanticState(id,state,label){
@@ -2735,7 +2738,7 @@ async function runDenoise(){
   const model = document.getElementById("dnModel").value;
   setToolSemanticState("dnStateBadge","running","运行中");
   document.getElementById("dnResult").innerHTML=`<div class="tool-running-state"><strong class="semantic-state running">正在处理</strong><p>正在读取退化语音并调用所选 Provider。此步骤没有伪造百分比，完成后直接返回真实产物。</p></div>`;
-  if(!input_wav){ document.getElementById("dnResult").innerHTML=`<div class="tool-error-state">暂无 degraded wav，请先在 04 信道仿真生成。</div>`; setToolSemanticState("dnStateBadge","error","缺少输入"); btn.disabled=false; btn.textContent="运行降噪"; return; }
+  if(!input_wav){ document.getElementById("dnResult").innerHTML=`<div class="tool-error-state">还没有可处理的音频。<button class="btn-ghost" onclick="showView('channel')">去信道仿真准备音频 →</button></div>`; setToolSemanticState("dnStateBadge","error","缺少输入"); btn.disabled=false; btn.textContent="运行降噪"; return; }
   try{
     const r = await fetch("/api/denoise/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({input_wav,model})});
     const d = await r.json();
@@ -3755,16 +3758,18 @@ async function loadLoopArchive(){
   }catch(error){ body.innerHTML=`<div class="history-archive-note">归档读取失败：${esc(error.message)}</div>`; }
 }
 async function applyLoopDecision(mode){
+  const preview = loopLastResult;
+  if(!preview) return;
   let decision;
   if(mode==="reject"){
     decision = {action:"reject"};
   }else{
-    decision = loopLastResult?.decision;
+    decision = preview.decision;
     if(!decision) return;
   }
   document.querySelectorAll("#loopDecisionCard button").forEach(btn=>btn.disabled=true);
   try{
-    const r = await fetch("/api/loop/apply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({decision})});
+    const r = await fetch("/api/loop/apply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({experiment_id:preview.experiment_id, run_id:preview.run_id, decision})});
     const s = await r.json();
     if(!r.ok || s.status==="error") throw new Error(s.message||"应用判定失败");
     appendLoopTrace(mode==="reject"?"预览已丢弃":"人工确认完成", mode==="reject"?"本次运行未写入正式历史":"本轮已追加到正式历史与报告", "done");
@@ -4183,5 +4188,8 @@ const initialView = new URLSearchParams(location.search).get("view");
 if (["corpus","voice","tts","channel","denoise","evaluate","loop"].includes(initialView)) showView(initialView,undefined,true);
 window.addEventListener("popstate",()=>showView(new URLSearchParams(location.search).get("view")||"overview",undefined,true));
 </script>
-</body>
+<link rel="stylesheet" href="/tools.css?v=20261023-coach2">
+<script src="/tools.js?v=20261023-coach2"></script>
+<link rel="stylesheet" href="/interface.css?v=2">
+<link rel="stylesheet" href="/guided-tour.css?v=20261023"><script src="/guided-tour.js?v=20261023"></script></body>
 </html>

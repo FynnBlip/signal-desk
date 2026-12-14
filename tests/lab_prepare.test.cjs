@@ -2,7 +2,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 function harness(){
  const nodes=new Map(),el=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',disabled:false,value:'',hidden:false,setAttribute(){},classList:{toggle(){}}});return nodes.get(id)};
- const c=vm.createContext({console,document:{getElementById:el,querySelector:()=>el('switch'),querySelectorAll:()=>[],addEventListener(){}},location:{hash:''},history:{pushState(){}},window:{scrollTo(){}},setInterval(){},fetch(){throw Error('Real network forbidden')}});
+ const c=vm.createContext({console,AbortController,setTimeout,clearTimeout,document:{getElementById:el,querySelector:()=>el('switch'),querySelectorAll:()=>[],addEventListener(){}},location:{hash:''},history:{pushState(){}},window:{scrollTo(){}},setInterval(){},fetch(){throw Error('Real network forbidden')}});
  vm.runInContext(fs.readFileSync('app/lab.js','utf8'),c);
  const run=s=>vm.runInContext(s,c);
  run(`labPage='tts';labPrepareLabel='reference';labTTSProvider={ready:true,name:'Mock'};globalThis.posts=[];globalThis.dialog=null;labDialog=(title,body,action)=>dialog={title,body,action};labPost=async(url,payload)=>{posts.push({url,payload});return {status:'ok',selected_count:26,api_calls:26,probe_text:'probe',version_label:payload.version_label,voices:[],cohort_id:'c'}};labGet=async url=>url.endsWith('/job')?{state:'done',done:26,total:26}:{cohorts:[]}`);
@@ -47,10 +47,22 @@ function harness(){
   run(`labGet=async()=>({state:'running',done:3,total:26})`);await run('labPreparePoll()');assert.equal(run('labPrepareUncertain'),false);assert.equal(run('labPrepareJob.done'),3);
  }
  {
-  const {run}=harness();run(`labCohorts=[{id:'partial',version_label:'old',seed:7,language_scope:'mandarin',probe_text:'old probe',requested_count:26,status:'partial'}]`);
+  const {run}=harness();run(`labTTSProviders=[{id:'original',ready:true,name:'Original'}];labCohorts=[{id:'partial',identity:{provider_id:'original',model:'m1',parameters:{speed:1.2}},version_label:'old',seed:7,language_scope:'mandarin',probe_text:'old probe',requested_count:26,status:'partial'}]`);
   await run('labPreviewPrepare(null,0)');assert.equal(run('posts[0].payload.cohort_id'),'partial');assert.equal(run('posts[0].payload.probe_text'),'old probe');assert.equal(run('posts[0].payload.seed'),7);
+  assert.equal(run('posts[0].payload.provider_id'),'original');assert.equal(run('posts[0].payload.model'),'m1');assert.equal(run('posts[0].payload.parameters.speed'),1.2);
   run(`labPost=async()=>({status:'reused',cohort_id:'partial',message:'cache'});labGet=async url=>url.endsWith('/job')?{state:'idle'}:{cohorts:[]}`);
   await run('dialog.action()');assert.equal(run('labChosenCohort'),'partial');
+ }
+ {
+  const {run}=harness();run(`labCohorts=[{id:'legacy',status:'partial'}]`);
+  await run('labPreviewPrepare(null,0)');assert.equal(run('posts.length'),0);assert.match(run('labPrepareMessage'),/缺少 Provider 身份/);
+ }
+ {
+  const {run,el}=harness();run(`labTTSProviders=[{id:'a',name:'A',ready:true,identity:{provider_id:'a',model:'a1',parameters:{speed:1}}},{id:'b',name:'B',ready:true,identity:{provider_id:'b',model:'b1',parameters:{speed:2}}},{id:'missing',ready:false,missing:['TEST_KEY']}];labSelectProvider('b')`);
+  await run('labPreviewPrepare(null)');assert.equal(run('posts[0].payload.provider_id'),'b');assert.equal(run('posts[0].payload.model'),'b1');
+  run(`labSelectProvider('a')`);await run('dialog.action()');assert.equal(run('posts[1].payload.provider_id'),'b','confirmation keeps preview identity');
+  run(`labPrepareJob={state:'running'};labPrepareStatus();labSelectProvider('b')`);assert.equal(run('labTTSProvider.id'),'a');assert.equal(el('labTTSProvider').disabled,true);
+  run(`labPrepareJob={state:'idle'};labSelectProvider('missing')`);assert.equal(el('labPreparePreview').disabled,true);assert.equal(el('labTTSProvider').disabled,false);assert.match(run('labProviderControls()'),/TEST_KEY/);
  }
  {
   const {run}=harness();run(`labChosenCohort='c';labCohorts=[{id:'c',name:'cache',status:'ready',requested_count:26,completed_count:26,can_activate:false,n_clusters:0}];labRefresh=async()=>{};labPanel=async()=>{};labPage='voice'`);

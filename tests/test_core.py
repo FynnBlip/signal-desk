@@ -101,6 +101,16 @@ class LoopGateTests(unittest.TestCase):
                 self.assertTrue(archive_file.is_file())
                 self.assertEqual(loop.load_history_archive()["rounds"][0]["round"], 1)
 
+    def test_sample_retreats_count_distinct_scenes_separately(self):
+        report = loop.judge([5.0] * 11, [4.9] * 3 + [5.2] * 7 + [4.0],
+                            [True] * 10 + [False], scene_ids=["office"] * 3 + ["park"] * 7 + ["metro"])
+        self.assertEqual(report["regular_retreat"], 3)
+        self.assertEqual(report["regular_retreat_scene_count"], 1)
+        self.assertEqual(report["regular_retreat_ratio"], 0.3)
+        self.assertTrue(report["conditional"])
+        markdown = loop.build_markdown({"rounds": [{"round": 1, "judge": report}]})
+        self.assertIn("3 个音色×场景样本，涉及 1 个场景", markdown)
+
     def test_extreme_retreat_is_conditional_not_promoted(self):
         report = loop.judge(
             [5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
@@ -163,12 +173,58 @@ class LoopGateTests(unittest.TestCase):
             str(loop._denoised_path(sample, baseline)), str(loop._denoised_path(sample, candidate)),
         ]
         scores = {path: {"pq": 5.0, "pc": 5.0, "ce": 5.0, "cu": 5.0} for path in paths}
-        with patch.object(loop, "collect_matrix", return_value=[sample]), \
+        with patch.object(loop, "prepare_golden_matrix", return_value=([sample], {"root": Path(".")})), \
              patch.object(loop, "ensure_denoised"), \
-             patch.object(loop.evaluate, "load_predictor", return_value=object()), \
-             patch.object(loop.evaluate, "score_files", return_value=scores):
+             patch.object(loop, "_score_files_cached", return_value=(scores, 0)):
             with self.assertRaisesRegex(RuntimeError, "SNR 无效"):
-                loop.run_round({"baseline": "v1", "candidate": "v2", "matrix": {"source": "legacy"}})
+                loop.run_round({"baseline": "v1", "candidate": "v2"})
+
+    def test_legacy_matrix_is_rejected_before_preparing_formal_audio(self):
+        config = {"baseline": "v1", "candidate": "v2", "matrix": {"source": "legacy"}}
+        with patch.object(loop, "prepare_golden_matrix") as prepare:
+            self.assertIn("旧矩阵", loop.run_round(config)["message"])
+            prepare.assert_not_called()
+        with patch.object(server_main.loop, "load_status", return_value={"config": config}), \
+             patch.object(server_main.loop, "save_status") as save, \
+             patch.object(server_main, "_golden_benchmark_readiness", return_value={"ready": True}), \
+             patch.object(server_main, "_claim_loop_job") as claim:
+            for result in (server_main.loop_config({"config": config}),
+                           server_main.loop_run(contracts.LoopRunRequest()), server_main.loop_benchmark_run()):
+                self.assertIn("旧矩阵", result["message"])
+            save.assert_not_called()
+            claim.assert_not_called()
+
+    def test_saved_ranking_requires_same_checkpoint_and_dut(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ckpt = root / "model.pt"
+            ckpt.write_bytes(b"model-a")
+            ctx = {"root": root, "fingerprint": "matrix-a", "voices": [], "scenes": [], "cohort_id": "cohort-a"}
+            legacy = root / "tournament_result.json"
+            legacy.write_text('{"legacy": true}', encoding="utf-8")
+            with patch.object(loop, "_golden_benchmark_context", return_value=ctx), \
+                 patch.object(loop, "prepare_golden_matrix", return_value=([], ctx)), \
+                 patch.object(loop, "ensure_denoised"), \
+                 patch.object(loop, "_score_files_cached", return_value=({}, 0)), \
+                 patch.object(loop, "build_version_summary", return_value={}), \
+                 patch.object(loop.evaluate, "get_checkpoint", return_value=str(ckpt)):
+                self.assertEqual(loop.load_version_tournament()["historical_path"], str(legacy))
+                original = loop.run_version_tournament()
+                self.assertEqual(loop.load_version_tournament()["result_path"], original["result_path"])
+                with patch.object(loop, "DENOISE_IMPL_VERSION", "revised"):
+                    self.assertEqual(loop.load_version_tournament()["status"], "historical")
+                stat = ckpt.stat()
+                ckpt.write_bytes(b"model-b")
+                os.utime(ckpt, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                historical = loop.load_version_tournament()
+                self.assertEqual(historical["status"], "historical")
+                self.assertNotIn("recommendation", historical["version_summary"])
+                replacement = loop.run_version_tournament()
+                self.assertEqual(original["fingerprint"], replacement["fingerprint"])
+                self.assertNotEqual(original["result_path"], replacement["result_path"])
+                self.assertEqual(loop.load_version_tournament()["result_path"], replacement["result_path"])
+                self.assertTrue(Path(original["result_path"]).is_file())
+                self.assertTrue(legacy.is_file())
 
     def test_same_filename_in_different_cohorts_does_not_merge(self):
         common = {
@@ -510,7 +566,7 @@ class LoopGateTests(unittest.TestCase):
         report = loop.judge(baseline, candidate, [True] * 5)
         self.assertGreater(report["regular_delta"], 0.05)
         self.assertFalse(report["promoted"])
-        self.assertIn("常规场景回退比例", report["gate_reasons"])
+        self.assertIn("常规样本回退比例", report["gate_reasons"])
 
     def test_clean_gain_passes_all_gates(self):
         report = loop.judge(
@@ -548,6 +604,7 @@ class LoopGateTests(unittest.TestCase):
             "baseline": "v1", "candidate": "v2", "status": "review",
             "rounds": [{
                 "round": 1, "experiment_id": "exp", "run_id": "run", "time": "2026-09-20 12:00:00",
+                "evidence_tier": "synthetic_tts",
                 "baseline": "v1", "candidate": "v2",
                 "judge": {"verdict": "整体晋级", "regular_delta": 0.2},
                 "decision": {"action": "accept", "reason": "测试判定"},
@@ -565,11 +622,16 @@ class LoopGateTests(unittest.TestCase):
             path = loop.export_report_excel(state, Path(temp) / "report.xlsx")
             workbook = load_workbook(path, read_only=True)
             self.assertEqual(workbook.sheetnames, ["概览", "轮次", "样本明细"])
+            rounds = list(workbook["轮次"].iter_rows(values_only=True))
+            self.assertEqual(rounds[0][-1], "证据 tier")
+            self.assertEqual(rounds[1][-1], "synthetic_tts")
             evidence = list(workbook["样本明细"].iter_rows(values_only=True))
             self.assertEqual(evidence[0][4], "参考环境声级（约 dB，非实测）")
+            self.assertEqual(evidence[0][-1], "证据 tier")
             sample = evidence[1]
             self.assertEqual(sample[3:7], ("办公室", 55, 15, "测试音色"))
             self.assertAlmostEqual(sample[10], 0.2)
+            self.assertEqual(sample[-1], "synthetic_tts")
             self.assertEqual(evidence[2][8:11], (None, 0, None))
             self.assertEqual(evidence[3][8:11], (0, 0, 0))
             workbook.close()
@@ -631,6 +693,24 @@ class ProviderRegistryTests(unittest.TestCase):
 
 
 class VoiceDistributionTests(unittest.TestCase):
+    def test_chart_ignores_legacy_model_and_handles_zero_variance(self):
+        names = server_main.voice.FEATURE_ORDER[:8] + [f"mfcc_{i}" for i in range(13)]
+        with tempfile.TemporaryDirectory() as temp, patch.object(server_main.voice, "PROJECT_ROOT", Path(temp)):
+            folder = Path(temp) / "data" / "voice"
+            folder.mkdir(parents=True)
+            (folder / "voice_model.pkl").write_bytes(b"unreadable legacy file")
+            with (folder / "voice_clusters.csv").open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["file", "cluster", *names])
+                writer.writerow(["bad.wav", "unknown", *([1] * len(names))])
+                writer.writerow(["one.wav", 2, *([1] * len(names))])
+            with patch.object(server_main.voice.joblib, "load", side_effect=AssertionError):
+                result = server_main.voice.load_distribution(directory=True)
+            self.assertEqual(len(result["points"]), 1)
+            self.assertEqual(result["points"][0]["cluster"], 2)
+            self.assertEqual(result["embedding"]["explained_variance"], [0, 0, 0])
+            self.assertEqual([result["points"][0][axis] for axis in "xyz"], [0, 0, 0])
+
     def test_cached_acoustic_vectors_produce_real_three_dimensional_projection(self):
         feature_names = server_main.voice.FEATURE_ORDER[:8] + [f"mfcc_{i}" for i in range(13)]
         with tempfile.TemporaryDirectory() as temp:
@@ -647,6 +727,16 @@ class VoiceDistributionTests(unittest.TestCase):
                     writer.writerow(row)
             with patch.object(server_main.voice, "PROJECT_ROOT", root):
                 result = server_main.voice.load_distribution("fixture")
+                voice_root = root / "data" / "voice"
+                (voice_root / "active_cohort.json").write_text('{"cohort_id":"fixture"}', encoding="utf-8")
+                (voice_root / "voice_clusters.csv").write_bytes(source.read_bytes().replace(b"0.wav", b"local.wav"))
+                (root / "data" / "exam").mkdir()
+                (root / "data" / "exam" / "local.wav").touch()
+                directory = server_main.voice_distribution(directory=True)
+                self.assertIsNone(directory["cohort_id"])
+                self.assertEqual(directory["points"][0]["file"], "local.wav")
+                self.assertFalse(directory["points"][0]["audio_available"])
+                self.assertEqual(server_main.voice_distribution()["cohort_id"], "fixture")
         self.assertEqual(len(result["points"]), 6)
         self.assertEqual(result["embedding"]["method"], "PCA")
         self.assertEqual(result["embedding"]["source_dimensions"], 21)
@@ -733,6 +823,30 @@ class HttpContractTests(unittest.TestCase):
         load_tournament.assert_not_called()
         self.assertIsNone(result["benchmark_run"])
         self.assertEqual(result["version_summary"]["status"], "insufficient")
+
+    def test_historical_ranking_is_downloadable_and_excluded_from_current_report(self):
+        from fastapi.testclient import TestClient
+
+        state = {"workspace_mode": "project", "baseline": "v1", "rounds": [], "config": {}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            historical = {"status": "ok", "version_summary": {"recommendation": {"version": "v3"}}}
+            (root / "tournament_result.json").write_text(json.dumps(historical), encoding="utf-8")
+            client = TestClient(server_main.app)
+            with patch.object(server_main.loop, "load_status", side_effect=lambda: dict(state)), \
+                 patch.object(server_main.loop, "_golden_benchmark_context", return_value={"root": root}), \
+                 patch.object(server_main.loop, "_evaluator_cache_signature", return_value={"sha256": "current"}), \
+                 patch.object(server_main, "_golden_benchmark_readiness", return_value={}), \
+                 patch.object(server_main.loop, "prepare_history_archive", return_value={}):
+                status = client.get("/api/loop/status").json()
+                self.assertIsNone(status["benchmark_run"])
+                self.assertEqual(status["version_summary"]["status"], "historical")
+                report = client.get("/api/loop/report").json()["summary"]
+                self.assertEqual(report["recommendation"], {})
+                self.assertIn("重新运行", report["ranking_note"])
+                saved = client.get("/api/loop/benchmark/history/latest")
+                self.assertEqual(saved.json(), historical)
+                self.assertIn("attachment", saved.headers["content-disposition"])
 
     def test_blank_loop_report_does_not_surface_old_tournament(self):
         blank = {
@@ -923,7 +1037,7 @@ class HttpContractTests(unittest.TestCase):
                     {"voice_id": "voice-b", "name": "B", "kind": "system"},
                 ],
             }
-            def fake_synthesize(text, voice_id, output_dir=None, output_name=None):
+            def fake_synthesize(text, voice_id, output_dir=None, output_name=None, **kwargs):
                 target = Path(output_dir) / output_name
                 target.write_bytes((voice_id + text).encode("utf-8"))
                 return {"status": "ok", "bytes": target.stat().st_size}

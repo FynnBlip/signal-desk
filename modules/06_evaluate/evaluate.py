@@ -8,6 +8,8 @@
 数据红线：分数全部来自 audiobox-aesthetics 真实推理；模型路径从 .env 读。
 """
 
+import ast
+import operator
 import csv
 import datetime
 import json
@@ -18,7 +20,8 @@ from pathlib import Path
 import soundfile as sf
 import torch
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+SOURCE_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = Path(os.environ.get("SIGNAL_DESK_WORKSPACE") or SOURCE_ROOT).resolve()
 EVAL_DIR = PROJECT_ROOT / "data" / "eval"
 MATRIX_DIR = PROJECT_ROOT / "data" / "matrix"
 EXAM_DIR = PROJECT_ROOT / "data" / "exam"
@@ -72,11 +75,25 @@ def _load_env_file():
 _load_env_file()
 
 
+def checkpoint_status():
+    """Resolve local weights; file detection does not verify model inference."""
+    raw = os.environ.get("AUDIOBOX_CHECKPOINT", "").strip()
+    path = Path(raw) if raw else Path("models/audiobox-aesthetics/checkpoint.pt")
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    path = path.resolve()
+    ready = path.is_file() and path.stat().st_size > 0
+    source = "AUDIOBOX_CHECKPOINT" if raw else "默认目录"
+    return {
+        "ready": ready,
+        "path": str(path),
+        "message": "" if ready else f"AudioBox 评测模型尚未就绪：{source} 未指向非空模型文件：{path}",
+    }
+
+
 def get_checkpoint():
-    raw = os.environ.get("AUDIOBOX_CHECKPOINT")
-    if raw and Path(raw).exists():
-        return str(Path(raw))
-    return None
+    status = checkpoint_status()
+    return status["path"] if status["ready"] else None
 
 
 def load_predictor(ckpt_path=None):
@@ -84,7 +101,7 @@ def load_predictor(ckpt_path=None):
 
     ckpt = ckpt_path or get_checkpoint()
     if not ckpt or not Path(ckpt).exists():
-        raise RuntimeError("找不到 audiobox checkpoint，请在 .env 设置 AUDIOBOX_CHECKPOINT")
+        raise RuntimeError(checkpoint_status()["message"] or "找不到 audiobox checkpoint")
     return initialize_predictor(ckpt=str(ckpt))
 
 
@@ -234,18 +251,48 @@ def save_settings(settings):
     )
 
 
+_ARITHMETIC = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+    ast.Pow: math.pow,
+}
+_SCORE_FUNCTIONS = {"min": min, "max": max, "abs": abs, "sqrt": math.sqrt, "pow": math.pow}
+
+
 def eval_custom_formula(expr, pq, pc, ce, cu):
-    formula = (expr or "").strip()
-    if not formula:
-        raise ValueError("自定义公式不能为空")
-    scope = {
-        "PQ": pq, "PC": pc, "CE": ce, "CU": cu,
-        "pq": pq, "pc": pc, "ce": ce, "cu": cu,
-        "min": min, "max": max, "abs": abs, "round": round, "sqrt": math.sqrt, "pow": pow,
-    }
+    """Evaluate only metric arithmetic, with bounded double precision intermediates."""
+    if not isinstance(expr, str) or not expr.strip() or len(expr) > 500:
+        raise ValueError("请输入不超过 500 字符的评分公式")
+    values = dict(zip(("pq", "pc", "ce", "cu"), (pq, pc, ce, cu)))
+
+    def compute(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            value = float(node.value)
+        elif isinstance(node, ast.Name) and node.id.lower() in values:
+            value = float(values[node.id.lower()])
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            value = compute(node.operand) * (-1 if isinstance(node.op, ast.USub) else 1)
+        elif isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
+            value = _ARITHMETIC[type(node.op)](compute(node.left), compute(node.right))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            args = [compute(arg) for arg in node.args]
+            if node.func.id == "round" and len(args) == 2 and args[1].is_integer():
+                value = round(args[0], int(args[1]))
+            elif node.func.id == "round" and len(args) == 1:
+                value = float(round(args[0]))
+            elif node.func.id in _SCORE_FUNCTIONS:
+                value = _SCORE_FUNCTIONS[node.func.id](*args)
+            else:
+                raise ValueError("不支持的函数或参数")
+        else:
+            raise ValueError("仅支持四项评分、算术运算和数值函数")
+        if not math.isfinite(value):
+            raise ValueError("计算结果超出范围")
+        return value
+
     try:
-        return float(eval(formula, {"__builtins__": {}}, scope))
-    except Exception as exc:
+        return compute(ast.parse(expr.strip(), mode="eval").body)
+    except (SyntaxError, ArithmeticError, TypeError, ValueError, RecursionError) as exc:
         raise ValueError(f"公式无效：{exc}") from exc
 
 

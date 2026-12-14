@@ -2,6 +2,7 @@
 .env
 
 # Python
+.venv/
 __pycache__/
 *.pyc
 
@@ -25,3 +26,7 @@ models/**/*.bin
 
 # 架构图自动化视觉验收产物：本地保留，公开仓库只提交源文件与正式预览资产
 /docs/*.visual-check.*
+
+/node_modules/
+
+.speech-accounts.json

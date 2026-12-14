@@ -2,7 +2,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const elements=new Map();
 const el=id=>{if(!elements.has(id))elements.set(id,{innerHTML:'',textContent:'',dataset:{},setAttribute(){},classList:{toggle(){}}});return elements.get(id)};
-const c=vm.createContext({console,document:{getElementById:el,querySelector:()=>el('switch'),querySelectorAll:()=>[],addEventListener(){}},location:{hash:''},history:{pushState(){}},window:{scrollTo(){}},setInterval(){},fetch(){throw Error('Network forbidden')}});
+const c=vm.createContext({console,AbortController,setTimeout,clearTimeout,document:{getElementById:el,querySelector:()=>el('switch'),querySelectorAll:()=>[],addEventListener(){}},location:{hash:''},history:{pushState(){}},window:{scrollTo(){}},setInterval(){},fetch(){throw Error('Network forbidden')}});
 vm.runInContext(fs.readFileSync('app/lab.js','utf8'),c);
 const run=s=>vm.runInContext(s,c);
 for(const rows of [

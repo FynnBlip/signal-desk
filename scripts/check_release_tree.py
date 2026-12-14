@@ -16,6 +16,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 REQUIRED = [
+    "next/verify-studio.cjs", "next/studio.py", "next/cloud_speech.py", "next/src/channel.jsx", "next/src/cloud.jsx", "next/src/mixer.js", "next/speech.py", "next/src/studio.jsx", "next/src/coach.jsx",
+    "third_party/fastenhancer/fastenhancer_s.onnx", "third_party/fastenhancer/LICENSE", "third_party/fastenhancer/README.md",
+    "third_party/gtcrn/gtcrn_simple.onnx", "third_party/gtcrn/LICENSE", "third_party/gtcrn/README.md",
+    "next/start.py", "next/workbench.py", "next/start_preview.py", "next/Start Signal Desk.cmd",
+    "next/public/index.html", "next/public/assets/main.js", "next/public/assets/main.css",
+    "next/src/guide.jsx", "next/src/configure.jsx", "next/src/compare.jsx", "next/src/overview.jsx",
+    "next/src/main.jsx", "next/src/results.jsx", "next/src/space.jsx", "next/src/session.js",
+    "app/interface.css", "app/assets/astryx/overview.js", "app/assets/astryx/overview.css",
+    "ui/overview.jsx", "ui/overview.css", "package.json", "package-lock.json",
+    "app/setup.js", "app/guided-tour.js", "app/guided-tour.css", "app/setup.css", "app/tools.js", "app/tools.css",
+    "docs/冷启动验收-2026-10-16.md",
+    "modules/08_capture/capture.py",
+    "modules/08_capture/scripts.json",
+    "server/capture_routes.py",
+    "app/capture.html",
+    "app/capture.css",
+    "app/capture.js",
+    "app/capture-worklet.js",
+    "tests/test_capture_sessions.py",
+    "tests/capture_browser.cjs",
+    "tests/serve_capture_fixture.py",
+    "modules/02_voice/cohort_import.py",
+    "scripts/import_voice_cohort.py",
+    "docs/Voice-Import.md",
+    "docs/voice_import.example.json",
+    "tests/test_cohort_import.py",
+    "tests/lab_providers_browser.cjs",
+    "docs/Denoise-Provider.md",
+    "tests/test_denoise_providers.py",
+    "docs/TTS-Provider.md",
+    "tests/test_tts_providers.py",
+    "tests/test_provider_defaults.py",
     ".env.example",
     ".gitignore",
     "LICENSE",
@@ -24,11 +56,16 @@ REQUIRED = [
     "design.md",
     "tokens.css",
     "tokens.json",
-    "启动.bat",
+    "启动.bat", "启动旧版.bat",
+    "安装.bat",
+    "scripts/start_local.py",
     "app/index.html",
     "app/lab.html",
     "app/lab.js",
     "app/lab.css",
+    "app/demo.html",
+    "app/demo.js",
+    "app/demo.css",
     "app/assets/runtime-architecture.webm",
     "app/assets/runtime-architecture.webp",
     "docs/signal-desk-runtime.html",
@@ -57,6 +94,8 @@ REQUIRED = [
     "modules/06_evaluate/manifest.py",
     "modules/07_loop/loop.py",
     "modules/07_loop/manifest.py",
+    "modules/08_capture/evidence.py",
+    "modules/08_capture/README.md",
     "server/main.py",
     "server/contracts.py",
     "server/provider_registry.py",
@@ -66,6 +105,10 @@ REQUIRED = [
     "scripts/check_release_tree.py",
     "tests/test_core.py",
     "tests/test_first_run.py",
+    "tests/test_launcher.py",
+    "tests/test_capture_evidence.py",
+    "tests/lab_cold_start.test.cjs",
+    "tests/demo.test.cjs",
     "tests/test_observability.py",
     "tests/test_release_tree.py",
     "tests/test_insights.cjs",
@@ -87,6 +130,7 @@ REQUIRED = [
     "docs/ADR-001-插件化架构.md",
     "docs/ADR-002-信道仿真.md",
     "docs/ADR-003-闭环大脑.md",
+    "docs/ADR-004-合成基准与真机旁证分层.md",
 ]
 
 OPTIONAL = [
@@ -97,7 +141,7 @@ OPTIONAL = [
     "docs/design-tokens-preview.html",
 ]
 
-SKIP_DIR_NAMES = {".git", "__pycache__", ".pytest_cache", ".hallmark", ".venv", "venv", "node_modules"}
+SKIP_DIR_NAMES = {".git", "__pycache__", ".pytest_cache", ".hallmark", ".venv", ".runtime", "venv", "node_modules"}
 WEIGHT_SUFFIXES = {".pt", ".pth", ".ckpt", ".onnx", ".bin"}
 SECRET_PATTERNS = [
     ("pem-private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
@@ -107,7 +151,7 @@ SECRET_PATTERNS = [
     ("assigned-deepseek-key", re.compile(r"DEEPSEEK_API_KEY\s*=\s*\S+")),
 ]
 TEXT_SUFFIXES = {
-    ".py", ".md", ".html", ".css", ".js", ".cjs", ".json", ".txt", ".bat",
+    ".py", ".md", ".html", ".css", ".js", ".jsx", ".cjs", ".json", ".txt", ".bat",
     ".example", ".gitignore", ".yml", ".yaml", ".toml",
 }
 
@@ -128,8 +172,10 @@ def iter_release_files(root: Path) -> list[Path]:
     if (root / ".git").exists():
         result = subprocess.run(
             ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-            check=True, capture_output=True,
+            capture_output=True,
         )
+        if result.returncode:
+            raise RuntimeError("Cannot enumerate release files: " + result.stderr.decode("utf-8", errors="replace"))
         return sorted({root / name for name in result.stdout.decode("utf-8").split("\0") if name and (root / name).is_file()})
     return sorted(path for path in root.rglob("*") if path.is_file()
                   and not any(part in SKIP_DIR_NAMES for part in path.relative_to(root).parts))
@@ -168,7 +214,7 @@ def scan_secrets(root: Path) -> list[str]:
         except UnicodeDecodeError:
             continue
         rel = posix(path.relative_to(root))
-        skip_assigned = path.name == ".env.example" or path.suffix.lower() in {".py", ".js", ".cjs"}
+        skip_assigned = path.name == ".env.example" or path.suffix.lower() in {".py", ".js", ".jsx", ".cjs"}
         for name, pattern in SECRET_PATTERNS:
             if skip_assigned and name.startswith("assigned-"):
                 continue

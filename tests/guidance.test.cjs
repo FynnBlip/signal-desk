@@ -1,0 +1,42 @@
+const {readFileSync}=require('node:fs');
+const vm=require('node:vm');
+const assert=require('node:assert/strict');
+function element(){return {hidden:false,disabled:false,attrs:{},dataset:{},classList:{add(){},toggle(){}},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},prepend(){},append(){}};}
+const ids=Object.fromEntries(['welcome','preparation','activeResource','resourceSummary','checkMessage','prepareEntry','recheck','voice','noise','dut','evaluator','run','stepBack','stepNext','stepCount'].map(id=>[id,element()]));
+const links=['voice','noise','dut','evaluator','run'].map(id=>Object.assign(element(),{hash:'#'+id}));
+const location={hash:'#noise'};
+let changed;
+const resources=['voice','noise','dut','evaluator','run'].map(id=>Object.assign(element(),{dataset:{resource:id}}));
+const guide=vm.createContext({AbortSignal,location,document:{getElementById:id=>ids[id],querySelectorAll:s=>s==='nav a'?links:resources},window:{addEventListener:(name,fn)=>{if(name==='hashchange')changed=fn;}},fetch(){throw Error('Navigation must not request a job');}});
+vm.runInContext(readFileSync('app/setup.js','utf8'),guide);
+assert.equal(ids.noise.hidden,false);assert.equal(ids.voice.hidden,true);
+ids.stepNext.onclick();location.hash='#'+location.hash;changed();
+assert.equal(ids.dut.hidden,false);
+location.hash='#run';changed();assert.equal(ids.stepNext.disabled,true);
+location.hash='#unknown';changed();assert.equal(ids.welcome.hidden,false);assert.equal(ids.preparation.hidden,true);assert.equal(ids.stepBack.disabled,true);
+assert.equal(links.filter(a=>a.attrs['aria-current']==='step').length,0);
+const nodes=Object.fromEntries(['.side-links','main'].map(id=>[id,element()]));
+const buttons=['corpus','tts','voice','channel','denoise','evaluate'].map(id=>Object.assign(element(),{dataset:{tool:id}}));
+const seen=[];
+const tools=vm.createContext({Event,window:{dispatchEvent(){}},URLSearchParams,location:{pathname:'/tools.html',search:'?view=evaluate'},document:{body:element(),getElementById:()=>null,querySelector:s=>nodes[s]||null,querySelectorAll:s=>s==='[data-tool]'?buttons:[],createElement:element},showView:(name,anchor,replace)=>seen.push(name),setEvalMode:mode=>seen.push(mode),fetch(){throw Error('Navigation must not start audio operations');}});
+vm.runInContext(readFileSync('app/tools.js','utf8'),tools);
+assert.deepEqual(seen,['evaluate','directory']);
+vm.runInContext("showView('denoise')",tools);
+assert.equal(buttons.find(b=>b.dataset.tool==='denoise').attrs['aria-current'],'page');
+vm.runInContext("showView('overview')",tools);
+assert.equal(tools.location.href,'/#lab');
+vm.runInContext("showView('voice')",tools);assert.equal(tools.location.href,'/#voice');
+console.log('PASS: guide deep links, next/boundaries/invalid hash; tool routes and current step; navigation makes no API calls');
+
+(async()=>{
+ guide.fetch=async()=>({ok:true,json:async()=>({benchmark:{ready:false,readiness:{voice:false,noise:true,dut:true,evaluator:true}}})});
+ await vm.runInContext('checkPreparation()',guide);
+ assert.equal(ids.prepareEntry.href,'#voice');assert.match(ids.resourceSummary.textContent,/3 \/ 4/);
+ assert.equal(resources[0].textContent,'缺少');
+ guide.fetch=async()=>({ok:true,json:async()=>({benchmark:{ready:true,readiness:{voice:true,noise:true,dut:true,evaluator:true}}})});
+ await vm.runInContext('checkPreparation()',guide);assert.equal(ids.prepareEntry.href,'#run');
+ guide.fetch=async()=>{throw Error('offline');};
+ await vm.runInContext('checkPreparation()',guide);
+ assert.equal(ids.prepareEntry.href,'#voice');assert.equal(resources[0].textContent,'待检查');assert.equal(ids.recheck.disabled,false);
+ console.log('PASS: actual readiness, missing-resource routing, complete state, offline reset and retry');
+})().catch(e=>{console.error(e);process.exitCode=1});

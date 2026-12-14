@@ -10,9 +10,11 @@
 """
 
 import copy
+import os
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+SOURCE_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = Path(os.environ.get("SIGNAL_DESK_WORKSPACE") or SOURCE_ROOT).resolve()
 
 # 每条语料：id 追踪编号 / scene 场景 / text 正文 / covers 覆盖的易混音对（自检用）
 CORPUS_TEMPLATES = [

@@ -29,6 +29,14 @@ class VoiceRegressionRequest(BaseModel):
     cluster: int = Field(ge=0, le=31)
 
 
+class ComparisonPlan(BaseModel):
+    experiment_id: str | None
+    previous_candidate: str | None
+    baseline: str = Field(min_length=1)
+    candidate: str = Field(min_length=1)
+    start: bool = False
+
+
 class LoopRunRequest(BaseModel):
     force: bool = False
 
@@ -41,4 +49,6 @@ class LoopListenRequest(BaseModel):
 
 
 class LoopApplyRequest(BaseModel):
+    experiment_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
     decision: dict[str, Any]

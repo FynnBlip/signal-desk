@@ -15,7 +15,7 @@ _spec.loader.exec_module(checker)
 
 class ReleaseTreeTests(unittest.TestCase):
     def test_each_current_entry_asset_is_required(self):
-        for missing in ("app/lab.html", "app/lab.js", "app/lab.css",
+        for missing in ("app/lab.html", "app/lab.js", "app/lab.css", "app/demo.html", "app/demo.js", "app/demo.css",
                         "app/assets/runtime-architecture.webm", "app/assets/runtime-architecture.webp",
                         "docs/signal-desk-runtime.html", "docs/signal-desk-runtime.architecture.json"):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as temp:

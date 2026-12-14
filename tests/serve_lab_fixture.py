@@ -1,6 +1,7 @@
 """Loopback-only browser fixtures. No service imports, real APIs or disk writes.
 
-GET /__test__/running starts a 30-second simulated task. Scores are test fixtures.
+GET /__test__/running starts a 30-second simulated task. GET /__test__/result
+exposes a completed synthetic or real-device result. Scores are test fixtures.
 """
 import argparse
 import ast
@@ -18,13 +19,25 @@ import soundfile as sf
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENES = [("NPARK", "安静 · 公园", 25, 45), ("OOFFICE", "办公室", 15, 55), ("PCAFETER", "咖啡厅", 10, 70), ("PRESTO", "食堂", 5, 72), ("STRAFFIC", "路口 · 交通", 0, 75), ("TMETRO", "地铁 · 高噪", -10, 90)]
-RESULT = {"status": "ok", "run_id": "fixture-run", "experiment_id": "fixture-experiment", "baseline": "v1", "candidate": "v2", "judge": {"baseline_regular_pq": 6, "candidate_regular_pq": 7, "regular_delta": 1}, "decision": {"action": "accept", "reason": "模拟测试数据，仅用于验证交互"}, "rows": [{"scene_id": "OOFFICE", "noise_label": "办公室", "snr_db": 15, "stem": "fixture-sample", "voice_name": "模拟音色", "baseline_pq": 6, "candidate_pq": 7}], "blind_pairs": [{"stem": "fixture-sample", "noise_label": "办公室"}]}
+RESULT = {"status": "ok", "evidence_tier": "synthetic_tts", "run_id": "fixture-run", "experiment_id": "fixture-experiment", "baseline": "v1", "candidate": "v2", "judge": {"baseline_regular_pq": 6, "candidate_regular_pq": 7, "regular_delta": 1}, "decision": {"action": "accept", "reason": "模拟测试数据，仅用于验证交互"}, "rows": [{"scene_id": "OOFFICE", "noise_label": "办公室", "snr_db": 15, "stem": "fixture-sample", "voice_name": "模拟音色", "baseline_pq": 6, "candidate_pq": 7}], "blind_pairs": [{"stem": "fixture-sample", "noise_label": "办公室"}]}
 
 
 def serve(app_root, port):
-    state = {"deadline": None, "calls": [], "candidate": "v2", "cohorts": [], "voice_job": {"state": "idle"}, "voice_deadline": None, "resource_mode": "empty"}
+    state = {"deadline": None, "calls": [], "baseline": "v1", "candidate": "v2", "rounds": [], "job_state": "idle", "next_failure": False, "cohorts": [], "voice_job": {"state": "idle"}, "voice_deadline": None, "resource_mode": "empty", "evidence_tier": "synthetic_tts"}
+    state["decision_mode"] = "accept"
+    def result():
+        value = copy.deepcopy(RESULT)
+        value.update(baseline=state["baseline"], candidate=state["candidate"])
+        value["evidence_tier"] = state["evidence_tier"]
+        keep = state["decision_mode"] == "keep"
+        value["decision"] = {"action": "no_solution" if keep else "accept", "reason": "模拟测试数据，仅用于验证保留基准交互" if keep else "模拟测试数据，仅用于验证晋级交互"}
+        value["judge"]["gate_checks"] = [{"label": "模拟常规场景改善检查", "pass": not keep, "actual": -1 if keep else 1, "threshold": "> 0（测试夹具）"}]
+        if keep:
+            value["judge"].update(candidate_regular_pq=5, regular_delta=-1)
+            value["rows"][0]["candidate_pq"] = 5
+        return value
     def cohort(status="ready", clustered=False):
-        return {"id": "fixture-cohort", "name": "模拟普通话音色", "version_label": "模拟资源", "provider": "minimax", "model": "mock", "seed": 42, "language_scope": "mandarin", "probe_text": "模拟固定探针", "requested_count": 26, "completed_count": 26 if status == "ready" else 3, "status": status, "clustered": clustered, "n_clusters": 4 if clustered else 0, "can_activate": clustered, "active": False}
+        return {"id": "fixture-cohort", "name": "模拟普通话音色", "version_label": "模拟资源", "provider": "minimax-speech-2.8-turbo", "identity": {"provider_id": "minimax-speech-2.8-turbo", "model": "mock", "parameters": {}}, "model": "mock", "seed": 42, "language_scope": "mandarin", "probe_text": "模拟固定探针", "requested_count": 26, "completed_count": 26 if status == "ready" else 3, "status": status, "clustered": clustered, "n_clusters": 4 if clustered else 0, "can_activate": clustered, "active": False}
     buffer = io.BytesIO()
     sf.write(buffer, np.zeros(16000), 16000, format="WAV")
     audio = buffer.getvalue()
@@ -45,14 +58,27 @@ def serve(app_root, port):
             if path == "/__test__/running":
                 state["deadline"] = time.monotonic() + 30
                 return self.send({"fixture": True, "state": "running"})
+            if path == "/__test__/result":
+                tier = parse_qs(urlparse(self.path).query).get("tier", ["synthetic_tts"])[0]
+                if tier not in {"synthetic_tts", "real_device", "missing"}:
+                    return self.send({"fixture": True, "message": "invalid evidence tier"}, code=422)
+                state["evidence_tier"] = None if tier == "missing" else tier
+                state.update(deadline=time.monotonic() - 1, job_state="done")
+                return self.send({"fixture": True, "state": "done", "evidence_tier": state["evidence_tier"]})
             if path == "/__test__/calls":
                 return self.send({"fixture": True, "calls": state["calls"]})
+            if path == "/__test__/fail-next-run":
+                state["next_failure"] = True
+                return self.send({"fixture": True})
+            if path == "/__test__/decision":
+                state["decision_mode"] = parse_qs(urlparse(self.path).query).get("mode", ["accept"])[0]
+                return self.send({"fixture": True})
             if path == "/__test__/resources":
                 mode = parse_qs(urlparse(self.path).query).get("mode", ["empty"])[0]
                 state.update(resource_mode=mode, voice_job={"state": "idle"}, voice_deadline=None, calls=[], cohorts=[cohort("partial")] if mode == "partial" else ([cohort(clustered=True)] if mode in {"ready", "activate-fail"} else ([cohort()] if mode == "analyze-fail" else [])))
                 return self.send({"fixture": True, "mode": mode})
             if path == "/api/providers":
-                return self.send({"providers": [{"id": "minimax-speech-2.8-turbo", "name": "MiniMax · 模拟 Provider", "ready": state["resource_mode"] != "offline"}]})
+                return self.send({"providers": [{"slot_id": "03_tts", "id": "minimax-speech-2.8-turbo", "name": "MiniMax · 模拟 Provider", "default": True, "identity": {"provider_id": "minimax-speech-2.8-turbo", "model": "mock", "parameters": {}}, "ready": state["resource_mode"] != "offline"}]})
             if path == "/api/voice/cohorts/job":
                 if state["voice_deadline"] and time.monotonic() >= state["voice_deadline"]:
                     state["voice_deadline"] = None
@@ -60,9 +86,12 @@ def serve(app_root, port):
                     state["cohorts"] = [cohort()]
                 return self.send(state["voice_job"])
             if path == "/api/loop/status":
-                return self.send({"experiment_id": "fixture-experiment", "workspace_mode": "experiment", "baseline": "v1", "candidate": state["candidate"], "config": {}, "rounds": [], "benchmark": {"ready": True, "readiness": {"voice": True, "noise": True, "dut": True, "evaluator": True}}})
+                return self.send({"experiment_id": "fixture-experiment", "workspace_mode": "experiment", "baseline": state["baseline"], "candidate": state["candidate"], "config": {}, "rounds": state["rounds"], "benchmark": {"ready": True, "readiness": {"voice": True, "noise": True, "dut": True, "evaluator": True}}})
             if path == "/api/loop/job":
-                return self.send({"state": "running" if running else "done" if deadline else "idle", "run_id": "fixture-run", "result": None if running or not deadline else copy.deepcopy(RESULT), "done": 0 if running else 1, "total": 1, "message": "模拟测试任务，仅用于验证交互", "events": []})
+                if deadline and not running and state["next_failure"]:
+                    state.update(deadline=None, job_state="error", next_failure=False)
+                    deadline = None
+                return self.send({"state": "running" if running else "done" if deadline else state["job_state"], "run_id": "fixture-run", "result": None if running or not deadline else result(), "done": 0 if running or not deadline else 1, "total": 1 if deadline else 0, "message": "模拟模型失败，请重试" if state["job_state"] == "error" else "模拟测试任务，仅用于验证交互", "events": []})
             if path == "/api/loop/options":
                 return self.send({"versions": [{"id": v, "label": f"{v} · 测试版本"} for v in ["v1", "v2", "v3"]]})
             if path == "/api/voice/distribution":
@@ -78,7 +107,7 @@ def serve(app_root, port):
             if path == "/api/channel/noise/scenes":
                 return self.send({"scenes": [{"id": i, "label": n, "snr_db": snr, "level_db": level, "preview_ready": True, "preview": "fixture.wav"} for i, n, snr, level in SCENES]})
             if path == "/api/loop/archive":
-                return self.send({"rounds": []})
+                return self.send({"rounds": state["rounds"]})
             if path == "/api/loop/report":
                 source = ROOT / "modules/07_loop/loop.py"
                 function = next(n for n in ast.parse(source.read_text(encoding="utf-8")).body if isinstance(n, ast.FunctionDef) and n.name == "build_markdown")
@@ -92,7 +121,10 @@ def serve(app_root, port):
                 return self.send({"status": "error", "message": "Undefined fixture; real API forwarding forbidden"}, code=404)
             file = app_root / ("lab.html" if path in {"/", "/index.html"} else path.lstrip("/"))
             if file.resolve().is_relative_to(app_root.resolve()) and file.is_file():
-                return self.send(file.read_bytes(), mimetypes.guess_type(file.name)[0] or "application/octet-stream")
+                body = file.read_bytes()
+                if file.name == "lab.html":
+                    body = body.replace(b"<main>", '<main><p role="note">交互测试夹具：所有音频、就绪状态和分数均为模拟，仅验证操作；不是真实质量结论，不写正式数据。</p>'.encode())
+                return self.send(body, mimetypes.guess_type(file.name)[0] or "application/octet-stream")
             self.send(b"Not found", "text/plain", 404)
 
         def do_POST(self):
@@ -125,8 +157,25 @@ def serve(app_root, port):
                 time.sleep(2)
                 return self.send({"status": "ok"})
             if path == "/api/loop/run":
-                state["deadline"] = time.monotonic() + 12
+                state.update(deadline=time.monotonic() + 12, job_state="running")
                 return self.send({"status": "ok", "state": "running", "run_id": "fixture-run"})
+            if path == "/api/loop/cancel":
+                state.update(deadline=None, job_state="cancelled")
+                return self.send({"status": "ok", "state": "cancelled"})
+            if path == "/api/loop/apply":
+                current = result()
+                if state["job_state"] != "done" or any(payload.get(k) != current[k] for k in ("experiment_id", "run_id")):
+                    return self.send({"status": "error", "message": "实验或轮次已变化"})
+                action = (payload.get("decision") or {}).get("action")
+                if action != "reject":
+                    state["rounds"].append({**result(), "round": len(state["rounds"])+1, "time": "fixture-time"})
+                    if action == "accept":
+                        state["baseline"] = state["candidate"]
+                        state["candidate"] = None
+                    else:
+                        state["candidate"] = None
+                state.update(deadline=None, job_state="idle")
+                return self.send({"status": "ok", "fixture": True})
             if path == "/api/loop/listen":
                 return self.send({"status": "ok"})
             return self.send({"status": "error", "message": "Undefined fixture write; no real API forwarding"}, code=400)

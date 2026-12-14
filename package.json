@@ -1,0 +1,1 @@
+{"name":"signal-desk-ui","private":true,"scripts":{"build":"esbuild ui/overview.jsx --bundle --minify --outdir=app/assets/astryx --loader:.woff2=file --legal-comments=eof"},"dependencies":{"@astryxdesign/core":"0.7.17","@astryxdesign/theme-neutral":"0.7.17","@stylexjs/stylex":"0.19.2","react":"19.3.1","react-dom":"19.3.1"},"devDependencies":{"esbuild":"0.28.2"}}

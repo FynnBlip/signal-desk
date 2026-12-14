@@ -7,6 +7,7 @@
 """
 
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -15,20 +16,23 @@ import threading
 import uuid
 from pathlib import Path
 
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 try:
-    from contracts import ChannelRunRequest, EvaluateRunRequest, LoopApplyRequest, LoopListenRequest, LoopRunRequest, VoiceRegressionRequest
+    from contracts import ComparisonPlan, ChannelRunRequest, EvaluateRunRequest, LoopApplyRequest, LoopListenRequest, LoopRunRequest, VoiceRegressionRequest
     from provider_registry import ProviderRegistry
     from run_store import RunStore
+    from capture_routes import router as capture_router
 except ImportError:  # package-style imports used by tests/tooling
-    from server.contracts import ChannelRunRequest, EvaluateRunRequest, LoopApplyRequest, LoopListenRequest, LoopRunRequest, VoiceRegressionRequest
+    from server.contracts import ComparisonPlan, ChannelRunRequest, EvaluateRunRequest, LoopApplyRequest, LoopListenRequest, LoopRunRequest, VoiceRegressionRequest
     from server.provider_registry import ProviderRegistry
     from server.run_store import RunStore
+    from server.capture_routes import router as capture_router
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SOURCE_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(os.environ.get("SIGNAL_DESK_WORKSPACE") or SOURCE_ROOT).resolve()
 
 
 def _load_module(file_path: Path):
@@ -39,17 +43,18 @@ def _load_module(file_path: Path):
     return mod
 
 
-corpus = _load_module(PROJECT_ROOT / "modules" / "01_corpus" / "corpus.py")
-voice = _load_module(PROJECT_ROOT / "modules" / "02_voice" / "voice.py")
-tts = _load_module(PROJECT_ROOT / "modules" / "03_tts" / "tts.py")
-channel = _load_module(PROJECT_ROOT / "modules" / "04_channel" / "channel.py")
-denoise = _load_module(PROJECT_ROOT / "modules" / "05_denoise" / "denoise.py")
-evaluate = _load_module(PROJECT_ROOT / "modules" / "06_evaluate" / "evaluate.py")
-loop = _load_module(PROJECT_ROOT / "modules" / "07_loop" / "loop.py")
+corpus = _load_module(SOURCE_ROOT / "modules" / "01_corpus" / "corpus.py")
+voice = _load_module(SOURCE_ROOT / "modules" / "02_voice" / "voice.py")
+tts = _load_module(SOURCE_ROOT / "modules" / "03_tts" / "tts.py")
+channel = _load_module(SOURCE_ROOT / "modules" / "04_channel" / "channel.py")
+denoise = _load_module(SOURCE_ROOT / "modules" / "05_denoise" / "denoise.py")
+evaluate = _load_module(SOURCE_ROOT / "modules" / "06_evaluate" / "evaluate.py")
+loop = _load_module(SOURCE_ROOT / "modules" / "07_loop" / "loop.py")
 
 app = FastAPI(title="通话评测实验室")
+app.include_router(capture_router)
 RUN_STORE = RunStore(PROJECT_ROOT / "data" / "runs")
-PROVIDERS = ProviderRegistry(PROJECT_ROOT / "modules")
+PROVIDERS = ProviderRegistry(SOURCE_ROOT / "modules")
 JOB_LOCK = threading.RLock()
 
 
@@ -81,7 +86,7 @@ def _runtime_readiness():
     return {
         "01_corpus": {"builtin-zh-call-corpus": True},
         "02_voice": {"praat-mfcc-kmeans": True},
-        "03_tts": {"minimax-speech-2.8-turbo": bool(tts_env.get("MINIMAX_API_KEY") and tts_env.get("MINIMAX_GROUP_ID"))},
+        "03_tts": {row["id"]: row["ready"] for row in tts.provider_status()},
         "04_channel": {"demand-opus": any(item.get("preview_ready") for item in channel.list_noise_scenes())},
         "05_denoise": denoise_ready,
         "06_evaluate": {
@@ -107,7 +112,7 @@ def _has_real_inference_record():
         pass
     try:
         root = loop.BENCHMARK_ROOT
-        if root.exists() and any(root.glob("golden-v1-*/tournament_result.json")):
+        if root.exists() and any(root.glob("golden-v1-*/tournament_result*.json")):
             return True
     except Exception:
         pass
@@ -132,7 +137,7 @@ def _golden_benchmark_readiness():
         blockers.append("降噪 Provider 尚未就绪")
     details["evaluator"] = bool(evaluate.get_checkpoint())
     if not details["evaluator"]:
-        blockers.append("AudioBox 评测模型尚未就绪")
+        blockers.append(evaluate.checkpoint_status()["message"])
     assets_detected = all(details.values())
     inference_verified = _has_real_inference_record()
     return {
@@ -150,7 +155,7 @@ def _golden_benchmark_readiness():
 def _scan_modules():
     """扫描 modules/*/manifest.py，返回插件清单（ADR-001：模块自动发现）。"""
     manifests = []
-    for manifest_file in sorted((PROJECT_ROOT / "modules").glob("*/manifest.py")):
+    for manifest_file in sorted((SOURCE_ROOT / "modules").glob("*/manifest.py")):
         mod = _load_module(manifest_file)
         m = getattr(mod, "MANIFEST", {})
         if m:
@@ -165,6 +170,7 @@ def health():
         "status": "ok",
         "schema_version": 2,
         "service": "signal-desk",
+        "workspace_id": hashlib.sha256(os.path.normcase(str(PROJECT_ROOT)).encode("utf-8")).hexdigest(),
         "providers": readiness,
         "ready_count": sum(1 for slot in readiness.values() for value in slot.values() if value),
         "provider_count": sum(len(slot) for slot in readiness.values()),
@@ -179,7 +185,9 @@ def get_modules():
 @app.get("/api/providers")
 def get_providers():
     readiness = _runtime_readiness()
-    rows = PROVIDERS.providers()
+    rows = [r for r in PROVIDERS.providers() if r["slot_id"] not in {"03_tts", "05_denoise"}]
+    rows.extend({"slot_id": "03_tts", "name": r["id"], **r} for r in tts.provider_status())
+    rows.extend({"slot_id": "05_denoise", **r} for r in denoise.list_models())
     for row in rows:
         row["ready"] = bool(readiness.get(row["slot_id"], {}).get(row["id"], row.get("configured", True)))
     return {"schema_version": 1, "providers": rows}
@@ -191,7 +199,9 @@ def get_slot_providers(slot_id: str):
     if not slot:
         return {"status": "error", "message": "unknown slot"}
     readiness = _runtime_readiness().get(slot_id, {})
-    rows = PROVIDERS.providers(slot_id)
+    rows = tts.provider_status() if slot_id == "03_tts" else PROVIDERS.providers(slot_id)
+    if slot_id == "05_denoise":
+        rows = denoise.list_models()
     for row in rows:
         row["ready"] = bool(readiness.get(row["id"], row.get("configured", True)))
     return {"status": "ok", "slot": slot, "providers": rows}
@@ -230,8 +240,8 @@ def voice_clusters():
 
 
 @app.get("/api/voice/distribution")
-def voice_distribution():
-    return voice.load_distribution()
+def voice_distribution(directory: bool = False):
+    return voice.load_distribution(directory=directory)
 
 
 @app.get("/api/voice/cohorts/{cohort_id}/distribution")
@@ -268,6 +278,7 @@ def voice_cohort_plan(payload: dict = Body(default={})):
         kinds=payload.get("kinds") or ["system"],
         language_scope=payload.get("language_scope", "mandarin"),
         version_label=payload.get("version_label", ""),
+        provider_id=payload.get("provider_id"), model=payload.get("model"), parameters=payload.get("parameters"),
     )
 
     if payload.get("benchmark") and plan.get("status") == "ok" and plan.get("selected_count") != 26:
@@ -288,6 +299,7 @@ def voice_cohort_run(payload: dict = Body(default={})):
         kinds=payload.get("kinds") or ["system"],
         language_scope=payload.get("language_scope", "mandarin"),
         version_label=payload.get("version_label", ""),
+        provider_id=payload.get("provider_id"), model=payload.get("model"), parameters=payload.get("parameters"),
     )
     if plan.get("status") != "ok":
         return plan
@@ -569,9 +581,12 @@ def voice_cohort_audio(cohort_id: str, filename: str):
 
 
 @app.get("/api/tts/voices")
-def tts_voices():
+def tts_voices(provider_id: str | None = None, model: str | None = None):
     """第三块：可用音色清单（不含密钥）。"""
-    voices = tts.list_voices()
+    try:
+        voices = tts.list_voices(provider_id, model)
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
     return {"voices": voices, "catalog": tts.voice_catalog_status()}
 
 
@@ -582,7 +597,8 @@ def tts_synthesize(payload: dict = Body(default={})):
     voice_id = payload.get("voice_id")
     if not text or not voice_id:
         return {"status": "error", "message": "text 和 voice_id 必填"}
-    return tts.synthesize(text, voice_id, output_dir=PROJECT_ROOT / "data" / "exam")
+    return tts.synthesize(text, voice_id, output_dir=PROJECT_ROOT / "data" / "exam",
+                          provider_id=payload.get("provider_id"), model=payload.get("model"), parameters=payload.get("parameters"))
 
 
 @app.get("/api/tts/audio/{filename}")
@@ -666,7 +682,7 @@ def denoise_run(payload: dict = Body(default={})):
     input_wav = payload.get("input_wav")
     if not input_wav:
         return {"status": "error", "message": "input_wav is required"}
-    return denoise.run(input_wav, model=payload.get("model", "gtcrn"))
+    return denoise.run(input_wav, model=payload.get("model", "noisereduce"))
 
 
 @app.get("/api/denoise/audio/{model}/{filename}")
@@ -791,7 +807,11 @@ def evaluate_run(payload: EvaluateRunRequest):
             EVAL_JOB.update(**changes)
             RUN_STORE.update("evaluate", run_id, **changes)
 
-    threading.Thread(target=_worker, daemon=True).start()
+    try:
+        threading.Thread(target=_worker, daemon=True).start()
+    except RuntimeError as exc:
+        _observe_loop_job(LOOP_JOB, state="error", result=None, message=str(exc))
+        raise HTTPException(503, "启动评测线程失败，请重试。") from exc
     return {"status": "ok", "run_id": run_id, "state": "running"}
 
 
@@ -890,10 +910,20 @@ def _restore_loop_preview():
 _restore_loop_preview()
 
 
+def _round_conflict():
+    """Call inside the serialized configuration transaction or job lock."""
+    with JOB_LOCK:
+        if LOOP_JOB.get("state") == "running" or LOOP_BENCHMARK_JOB.get("state") == "running":
+            return {"status": "error", "message": "评测仍在运行，请等待完成或先停止任务。"}
+        if LOOP_JOB.get("state") == "done" and (LOOP_JOB.get("result") or {}).get("status") == "ok":
+            return {"status": "error", "message": "还有待复核的结果，请先确认归档或明确放弃本轮。"}
+    return None
+
+
 def _claim_loop_job(target, message):
     """Atomically reserve the single benchmark/round execution slot."""
     with JOB_LOCK:
-        if LOOP_JOB.get("state") == "running" or LOOP_BENCHMARK_JOB.get("state") == "running":
+        if _round_conflict():
             return False
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         target.update(state="running", progress=0, done=0, total=0, message=message, result=None,
@@ -956,7 +986,7 @@ def loop_status():
     state["benchmark_run"] = ({
         key: tournament.get(key)
         for key in ("benchmark_id", "cohort_id", "voices", "scenes", "samples", "versions", "completed_at", "result_path")
-    } if tournament else None)
+    } if tournament and tournament.get("status") == "ok" else None)
     return state
 
 
@@ -977,7 +1007,8 @@ def loop_archive():
 @app.get("/api/loop/job")
 def loop_job():
     """Return the current job without fields that can reveal blind A/B assignments."""
-    public = json.loads(json.dumps(LOOP_JOB))
+    with JOB_LOCK:
+        public = json.loads(json.dumps(LOOP_JOB))
     result = public.get("result") or {}
     for row in result.get("rows") or []:
         for key in (
@@ -995,13 +1026,19 @@ def loop_benchmark_job():
 
 
 @app.post("/api/loop/benchmark/run")
+@loop.serialized_status_write
 def loop_benchmark_run():
     """后台生成/复用 Golden Benchmark，并完成 V1-V4 同条件评测。"""
+    if conflict := _round_conflict():
+        return conflict
+    config = (loop.load_status().get("config") or loop.DEFAULT_CONFIG)
+    error = loop.formal_matrix_error(config)
+    if error:
+        return {"status": "error", "message": error}
     readiness = _golden_benchmark_readiness()
     if not readiness.get("ready"):
         blockers = readiness.get("blockers") or ["固定测试矩阵尚未就绪"]
         return {"status": "error", "message": "；".join(blockers), "benchmark": readiness}
-    config = (loop.load_status().get("config") or loop.DEFAULT_CONFIG)
     if not _claim_loop_job(LOOP_BENCHMARK_JOB, "准备固定 26 音色基准…"):
         return {"status": "error", "message": "已有闭环任务正在运行"}
 
@@ -1057,8 +1094,13 @@ def loop_options():
 @loop.serialized_status_write
 def loop_config(payload: dict = Body(default={})):
     """第七块：保存矩阵配置 + baseline/candidate。"""
+    if conflict := _round_conflict():
+        return conflict
     state = loop.load_status()
-    if isinstance(payload.get("config"), dict):
+    if "config" in payload:
+        error = loop.formal_matrix_error(payload["config"])
+        if error:
+            return {"status": "error", "message": error}
         state["config"] = payload["config"]
     if "baseline" in payload:
         requested_baseline = payload.get("baseline") or None
@@ -1082,6 +1124,8 @@ def loop_config(payload: dict = Body(default={})):
 @loop.serialized_status_write
 def loop_establish_baseline(payload: dict = Body(default={})):
     """首次建立比较起点；不会伪造一轮对比结果。"""
+    if conflict := _round_conflict():
+        return conflict
     version = str(payload.get("version") or "").strip()
     version_ids = [v["id"] for v in loop.list_versions()]
     if version not in version_ids:
@@ -1089,8 +1133,14 @@ def loop_establish_baseline(payload: dict = Body(default={})):
     state = loop.load_status()
     if state.get("rounds") and state.get("baseline") != version and state.get("workspace_mode") != "blank":
         return {"status": "error", "message": "已有正式轮次，不能绕过历史改写当前基准"}
+    _set_baseline(state, version, "demo" if payload.get("mode") == "demo" else "project")
+    return loop.save_status(state)
+
+
+def _set_baseline(state, version, mode):
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    mode = "demo" if payload.get("mode") == "demo" else "project"
+    if not state.get("experiment_id"):
+        state["experiment_id"] = f"exp-{uuid.uuid4().hex}"
     state["baseline"] = version
     state["candidate"] = None
     state["status"] = "ready_for_candidate"
@@ -1102,16 +1152,44 @@ def loop_establish_baseline(payload: dict = Body(default={})):
     }
     state["workspace_mode"] = "experiment" if state.get("workspace_mode") == "blank" else mode
     state["conclusion"] = ""
-    return loop.save_status(state)
+
+
+@app.post("/api/loop/plan")
+@loop.serialized_status_write
+def loop_plan(plan: ComparisonPlan):
+    """Check both versions and reserve the run without releasing the ledger lock."""
+    if conflict := _round_conflict():
+        return conflict
+    state = loop.load_status()
+    if (plan.experiment_id != state.get("experiment_id")
+            or plan.previous_candidate != state.get("candidate")
+            or state.get("baseline") not in (None, "", plan.baseline)):
+        raise HTTPException(409, "实验或版本已在其他页面变更，请核对最新版本后再提交。")
+    if plan.candidate == plan.baseline:
+        raise HTTPException(422, "请选择不同的基准和候选版本。")
+    available = {v["id"] for v in loop.list_versions() if v.get("ready")}
+    if not {plan.baseline, plan.candidate}.issubset(available):
+        raise HTTPException(422, "所选版本不存在或降噪模型未就绪。")
+    if not state.get("baseline"):
+        if state.get("rounds") and state.get("workspace_mode") != "blank":
+            raise HTTPException(409, "既有历史缺少基准，请先新建实验。")
+        _set_baseline(state, plan.baseline, "project")
+    state["candidate"] = plan.candidate
+    if plan.start:
+        return _start_comparison(state, persist_plan=True)
+    loop.save_status(state)
+    return {"status": "ok", "experiment_id": state.get("experiment_id"),
+            "baseline": plan.baseline, "candidate": plan.candidate}
+
 
 
 @app.post("/api/loop/new")
 @loop.serialized_status_write
 def loop_new_experiment():
     """Start with a blank draft while preserving local assets and confirmed history."""
+    if conflict := _round_conflict():
+        return conflict
     with JOB_LOCK:
-        if LOOP_JOB.get("state") == "running" or LOOP_BENCHMARK_JOB.get("state") == "running":
-            return {"status": "error", "message": "当前任务仍在运行，完成后才能新建实验"}
         state = loop.start_new_experiment(loop.load_status())
         LOOP_JOB.clear()
         LOOP_JOB.update(state="idle", progress=0, done=0, total=0, message="", result=None)
@@ -1123,20 +1201,36 @@ def loop_new_experiment():
 
 
 @app.post("/api/loop/run")
+@loop.serialized_status_write
 def loop_run(payload: LoopRunRequest):
     """第七块：后台跑一轮（归因 + 条件晋级判定 + 建议）。"""
+    if conflict := _round_conflict():
+        return conflict
+    return _start_comparison(loop.load_status())
+
+
+def _start_comparison(state, *, persist_plan=False):
+    config = state.get("config") or loop.DEFAULT_CONFIG
+    error = loop.formal_matrix_error(config)
+    if error:
+        return {"status": "error", "message": error}
     readiness = _golden_benchmark_readiness()
     if not readiness.get("ready"):
         blockers = readiness.get("blockers") or ["固定测试矩阵尚未就绪"]
         return {"status": "error", "message": "；".join(blockers), "benchmark": readiness}
-    state = loop.load_status()
-    config = state.get("config") or loop.DEFAULT_CONFIG
     baseline = state.get("baseline") or config.get("baseline")
     candidate = state.get("candidate")
     if not baseline:
         return {"status": "error", "message": "还没有当前基准版本，请先建立比较起点"}
     if not candidate:
         return {"status": "error", "message": "还没有待验证版本，请先选择本轮要验证的新版本"}
+    # Older configured workspaces may predate experiment identities. Only new
+    # runs acquire one; do not relabel or restore unknown historical previews.
+    if not state.get("experiment_id"):
+        state["experiment_id"] = f"exp-{uuid.uuid4().hex}"
+        persist_plan = True
+    if persist_plan:
+        loop.save_status(state)
     run_config = {**config, "baseline": baseline, "candidate": candidate}
     run_id = f"loop-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
     if not _claim_loop_job(LOOP_JOB, "准备跑轮…"):
@@ -1172,14 +1266,21 @@ def loop_run(payload: LoopRunRequest):
                 )
             if result.get("status") != "ok":
                 raise RuntimeError(result.get("message", "运行未生成有效结果"))
-            _observe_loop_job(LOOP_JOB, state="done", progress=100, result=result, message="完成，等待人工确认")
-            _save_loop_preview(LOOP_JOB)
+            with JOB_LOCK:
+                finished = {**LOOP_JOB, "events": list(LOOP_JOB["events"])}
+                _observe_loop_job(finished, state="done", progress=100, result=result, message="完成，等待人工确认")
+                _save_loop_preview(finished)
+                LOOP_JOB.update(finished)
         except LoopCancelled:
             _observe_loop_job(LOOP_JOB, state="cancelled", result=None, message="本轮已安全停止，未写入正式历史")
         except Exception as exc:
             _observe_loop_job(LOOP_JOB, state="error", progress=0, message=str(exc), result=None)
 
-    threading.Thread(target=_worker, daemon=True).start()
+    try:
+        threading.Thread(target=_worker, daemon=True).start()
+    except RuntimeError as exc:
+        _observe_loop_job(LOOP_JOB, state="error", result=None, message=str(exc))
+        raise HTTPException(503, "启动评测线程失败，请重试。") from exc
     return {"status": "ok", "run_id": run_id, "state": "running"}
 
 
@@ -1200,6 +1301,15 @@ def loop_blind_audio(run_id: str, stem: str, side: str):
     except ValueError:
         return {"status": "error", "message": "blind clip outside data root"}
     return FileResponse(resolved, media_type="audio/wav")
+
+
+@app.get("/api/loop/benchmark/history/latest")
+def loop_historical_ranking():
+    """Download the saved scores for the active matrix when the model has changed."""
+    result = loop.load_version_tournament(loop.load_status().get("config"))
+    if not result or result.get("status") != "historical":
+        raise HTTPException(status_code=404, detail="当前矩阵没有待复核的历史排名")
+    return FileResponse(result["historical_path"], filename="historical-ranking.json", media_type="application/json")
 
 
 @app.get("/api/loop/benchmark/audio/{kind}/{stem}")
@@ -1252,7 +1362,7 @@ def loop_listen(payload: LoopListenRequest):
         return {"status": "error", "message": "场景不属于当前运行"}
     pair = {**public_pair, "A": assignment["A"], "B": assignment["B"]}
     saved = loop.record_listening(data["run_id"], pair, data["pick"], data.get("note", ""))
-    return {"status": "ok", "listening": {key: saved[key] for key in ("listening_id", "run_id", "stem", "pick", "selected_role", "timestamp")}}
+    return {"status": "ok", "listening": {key: saved[key] for key in ("listening_id", "run_id", "stem", "pick", "timestamp")}}
 
 
 @app.post("/api/loop/apply")
@@ -1265,17 +1375,27 @@ def loop_apply(payload: LoopApplyRequest):
         return {"status": "error", "message": "decision required"}
     state = loop.load_status()
     action = decision.get("action")
-    preview = LOOP_JOB.get("result")
+    identity = {"experiment_id": payload["experiment_id"], "run_id": payload["run_id"]}
+    if state.get("processed_preview") == identity:
+        return {"status": "error", "message": "本轮已处理，请刷新查看当前状态"}
+    with JOB_LOCK:
+        preview = LOOP_JOB.get("result")
+        if LOOP_JOB.get("state") != "done" or not isinstance(preview, dict) or preview.get("status") != "ok":
+            return {"status": "error", "message": "当前没有待确认的结果，请刷新"}
+    if state.get("experiment_id") != identity["experiment_id"] or any(preview.get(k) != v for k, v in identity.items()):
+        return {"status": "error", "message": "实验或轮次已变化，请刷新并重新复核"}
     baseline = state.get("baseline")
     candidate = state.get("candidate")
     evaluated = state.setdefault("evaluated_versions", [])
-    pool = [v["id"] for v in loop.list_versions()]
 
     if action != "reject":
-        if not isinstance(preview, dict) or preview.get("status") != "ok":
-            return {"status": "error", "message": "没有待确认的临时运行，请先跑一轮"}
         if preview.get("baseline") != baseline or preview.get("candidate") != candidate:
             return {"status": "error", "message": "当前版本已变化，请重新运行后再确认"}
+        tier_guard = loop.evidence.loop_decision_guard(preview.get("evidence_tier"))
+        if not tier_guard["allowed"]:
+            return {"status": "error", "message": tier_guard["message"], "evidence_tier": tier_guard["tier"]}
+        if not preview.get("matrix_fingerprint") or not (preview.get("evaluator") or {}).get("sha256"):
+            return {"status": "error", "message": "此预览缺少固定矩阵或评测模型指纹，请放弃旧预览并重新运行。"}
         suggested = preview.get("decision") or {}
         if suggested.get("action") != action:
             return {"status": "error", "message": "确认动作与本轮建议不一致"}
@@ -1299,6 +1419,10 @@ def loop_apply(payload: LoopApplyRequest):
                 "time": preview.get("preview_created_at") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "baseline": baseline,
                 "candidate": candidate,
+                "evidence_tier": preview.get("evidence_tier"),
+                "version_specs": preview.get("version_specs"),
+                "matrix_fingerprint": preview["matrix_fingerprint"],
+                "evaluator": preview["evaluator"],
                 "judge": preview.get("judge"),
                 "decision": suggested,
                 "rows": preview.get("rows") or [],
@@ -1317,6 +1441,10 @@ def loop_apply(payload: LoopApplyRequest):
             "from_version": baseline,
             "established_at": preview.get("preview_created_at") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "benchmark_id": (state.get("benchmark") or loop.GOLDEN_BENCHMARK)["id"],
+            "evidence_tier": preview.get("evidence_tier"),
+            "version_specs": preview.get("version_specs"),
+            "matrix_fingerprint": preview["matrix_fingerprint"],
+            "evaluator": preview["evaluator"],
         }
         change = (
             f"第{round_no}轮：新版本 {candidate} 常规曲线上行、极端噪声回退，经人工明确确认后条件晋级为 baseline"
@@ -1324,6 +1452,7 @@ def loop_apply(payload: LoopApplyRequest):
             else f"第{round_no}轮：新版本 {candidate} 曲线整体上行，验收晋级为 baseline"
         )
         state["changelog"] = state.get("changelog", []) + [change]
+        pool = [v["id"] for v in loop.list_versions()]
         untried = [v for v in pool if v != candidate and v not in evaluated]
         if untried:
             state["candidate"] = untried[0]
@@ -1348,24 +1477,28 @@ def loop_apply(payload: LoopApplyRequest):
     state["last_decision"] = None
     state["last_judge"] = None
     state["evaluated_versions"] = evaluated
-    if isinstance(preview, dict) and preview.get("run_id"):
-        state["processed_preview"] = {"experiment_id": preview.get("experiment_id") or state.get("experiment_id"), "run_id": preview["run_id"]}
+    state["processed_preview"] = identity
     saved = loop.save_status(state)
-    LOOP_JOB.update(state="idle", progress=0, done=0, total=0, message="", result=None)
     with JOB_LOCK:
+        LOOP_JOB.update(state="idle", progress=0, done=0, total=0, message="", result=None)
         LOOP_BLIND_ASSIGNMENTS.clear()
         _discard_loop_preview()
     return saved
 
 
-@app.get("/api/loop/report")
-def loop_report():
-    """第七块：返回网页摘要数据，并保留 Markdown 归档文本。"""
+def _report_state():
     state = loop.load_status()
     is_blank = state.get("workspace_mode") == "blank" and not state.get("baseline") and not state.get("candidate")
     tournament = None if is_blank else loop.load_version_tournament(state.get("config"))
     if tournament:
         state["version_summary"] = tournament.get("version_summary")
+    return state
+
+
+@app.get("/api/loop/report")
+def loop_report():
+    """第七块：返回网页摘要数据，并保留 Markdown 归档文本。"""
+    state = _report_state()
     summary = state.get("version_summary") or loop.build_version_summary(state)
     return {
         "summary": {
@@ -1376,6 +1509,7 @@ def loop_report():
             "conclusion": state.get("conclusion"),
             "recommendation": summary.get("recommendation") or {},
             "shared_samples": summary.get("shared_samples"),
+            "ranking_note": summary.get("message"),
         },
         "rounds": state.get("rounds") or [],
         "markdown": loop.build_markdown(state),
@@ -1385,7 +1519,7 @@ def loop_report():
 @app.get("/api/loop/report.md")
 def loop_report_markdown():
     """Download the durable experiment report as Markdown."""
-    state = loop.load_status()
+    state = _report_state()
     return PlainTextResponse(
         loop.build_markdown(state),
         media_type="text/markdown; charset=utf-8",
@@ -1396,11 +1530,7 @@ def loop_report_markdown():
 @app.get("/api/loop/report.xlsx")
 def loop_report_excel():
     """Download conclusions and full per-sample evidence as an Excel workbook."""
-    state = loop.load_status()
-    is_blank = state.get("workspace_mode") == "blank" and not state.get("baseline") and not state.get("candidate")
-    tournament = None if is_blank else loop.load_version_tournament(state.get("config"))
-    if tournament:
-        state["version_summary"] = tournament.get("version_summary")
+    state = _report_state()
     out = loop.LOOP_DIR / "audio_call_lab_report.xlsx"
     loop.export_report_excel(state, out)
     return FileResponse(
@@ -1412,23 +1542,29 @@ def loop_report_excel():
 
 @app.get("/tokens.css", include_in_schema=False)
 def design_tokens_css():
-    return FileResponse(PROJECT_ROOT / "tokens.css", media_type="text/css")
+    return FileResponse(SOURCE_ROOT / "tokens.css", media_type="text/css")
 
 
 @app.get("/architecture.html", include_in_schema=False)
 def runtime_architecture():
     """Open the explorable runtime diagram without duplicating the generated artifact."""
-    return FileResponse(PROJECT_ROOT / "docs" / "signal-desk-runtime.html", media_type="text/html")
+    return FileResponse(SOURCE_ROOT / "docs" / "signal-desk-runtime.html", media_type="text/html")
+
+
+@app.get("/tools.html", include_in_schema=False)
+def independent_tools():
+    """Existing audio operations, separate from the fixed comparison workflow."""
+    return FileResponse(SOURCE_ROOT / "app" / "index.html", media_type="text/html")
 
 
 @app.get("/", include_in_schema=False)
 @app.get("/index.html", include_in_schema=False)
 def workbench_home():
     """A single UI entry; legacy query links are resolved by the new shell."""
-    return FileResponse(PROJECT_ROOT / "app" / "lab.html", media_type="text/html")
+    return FileResponse(SOURCE_ROOT / "app" / "lab.html", media_type="text/html")
 
 
-app.mount("/", StaticFiles(directory=str(PROJECT_ROOT / "app"), html=True), name="app")
+app.mount("/", StaticFiles(directory=str(SOURCE_ROOT / "app"), html=True), name="app")
 
 
 if __name__ == "__main__":

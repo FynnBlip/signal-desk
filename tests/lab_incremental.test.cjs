@@ -3,7 +3,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 function harness(){
  const elements=new Map();
  const el=id=>{if(!elements.has(id))elements.set(id,{innerHTML:'',textContent:'',value:'',hidden:false,dataset:{},disabled:false,setAttribute(){},classList:{toggle(){}}});return elements.get(id)};
- const c=vm.createContext({console,document:{getElementById:el,querySelector:()=>el('switch'),querySelectorAll:()=>[],addEventListener(){}},location:{hash:''},history:{pushState(){}},window:{scrollTo(){}},setInterval(){},fetch(){throw Error('Real network forbidden')}});
+ const c=vm.createContext({console,AbortController,setTimeout,clearTimeout,document:{getElementById:el,querySelector:()=>el('switch'),querySelectorAll:()=>[],addEventListener(){}},location:{hash:''},history:{pushState(){}},window:{scrollTo(){}},setInterval(){},fetch(){throw Error('Real network forbidden')}});
  vm.runInContext(fs.readFileSync('app/lab.js','utf8'),c);return {el,run:s=>vm.runInContext(s,c)};
 }
 (async()=>{
@@ -68,10 +68,12 @@ function harness(){
  }
  {
   const {run}=harness();
-  run(`labData={job:{result:{run_id:'review',baseline:'v1',candidate:'v2',decision:{action:'accept'}}}};labReviewRun='review';globalThis.action=null;globalThis.posts=[];globalThis.refreshedEpoch=null;labDialog=(title,body,callback)=>action=callback;labGet=async()=>({result:{run_id:'review'}});labPost=async(url,payload)=>posts.push({url,payload});labRefresh=async()=>refreshedEpoch=labPollEpoch;labOpen=()=>{};labApplyDialog()`);
+  run(`labData={job:{result:{experiment_id:'e',run_id:'review',baseline:'v1',candidate:'v2',decision:{action:'accept'}}}};labReviewRun='review';globalThis.action=null;globalThis.posts=[];globalThis.refreshedEpoch=null;labDialog=(title,body,callback)=>action=callback;labGet=async()=>({result:{experiment_id:'e',run_id:'review'}});labPost=async(url,payload)=>posts.push({url,payload});labRefresh=async()=>refreshedEpoch=labPollEpoch;labOpen=()=>{};labApplyDialog()`);
   await run('action()');
   assert.equal(run('refreshedEpoch'),1,'accepted result invalidates pre-confirmation polls before refresh');
   assert.equal(run('posts.length'),1);
+  assert.equal(run('posts[0].payload.experiment_id'),'e');
+  assert.equal(run('posts[0].payload.run_id'),'review');
   run(`labGet=async()=>({result:{run_id:'different'}});labApplyDialog()`);
   await assert.rejects(run('action()'),/结果已变化/);
   assert.equal(run('posts.length'),1,'changed result cannot be applied');

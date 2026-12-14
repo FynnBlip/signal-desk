@@ -1,8 +1,8 @@
 /* A readable entry to the existing laboratory. All measurements remain server-owned. */
 const labModules = [
-  ['corpus','01','语料选择','固定测试文本'],['voice','02','声线聚类','C1 · C2 · C3 · C4'],
-  ['tts','03','TTS 合成','生成多种音色'],['channel','04','信道仿真','Opus × 六场景'],
-  ['denoise','05','降噪版本','V1 → V4'],['evaluate','06','客观评测','AudioBox PQ'],
+  ['corpus','01','语料选择','固定测试文本'],['tts','03','TTS 合成','生成多种音色'],
+  ['voice','02','声线聚类','C1 · C2 · C3 · C4'],['channel','04','信道仿真','Opus × 六场景'],
+  ['denoise','05','降噪版本','内置与用户版本'],['evaluate','06','客观评测','AudioBox PQ'],
   ['loop','07','听审与迭代','人工确认 · 实验留痕']
 ];
 const labScenes = [['NPARK','安静 · 公园',25,45],['OOFFICE','办公室',15,55],['PCAFETER','咖啡厅',10,70],['PRESTO','食堂',5,72],['STRAFFIC','路口 · 交通',0,75],['TMETRO','地铁 · 高噪',-10,90]];
@@ -12,11 +12,13 @@ const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>
 const labNum = n => typeof n==='number' && Number.isFinite(n) ? n.toFixed(3) : '—';
 const labSigned = n => typeof n==='number' && Number.isFinite(n) ? `${n>0?'+':''}${n.toFixed(3)}` : '—';
 function labOpen(view, page, record=true) {
+  if(typeof Event!=='undefined')window.dispatchEvent?.(new Event('toolnavigation'));
   document.querySelectorAll('audio,video').forEach(a=>a.pause());
   labPage=page==='history'?'history':page==='run'?'run':view;
   document.getElementById('view-lab').hidden=labPage!=='lab';
   document.getElementById('labPanel').hidden=labPage==='lab';
   if(record && location.hash!==`#${labPage}`)history.pushState(null,'',`#${labPage}`);
+  labCloseMenu();
   labMark(labPage.startsWith('detail-')?'lab':labPage);
   ++labPanelRequest;
   if(labPage!=='lab')labPanel(); else renderLab();
@@ -25,54 +27,58 @@ function labOpen(view, page, record=true) {
 function labMark(view) {
   document.querySelectorAll('[data-lab-nav]').forEach(b=>{
     const on=b.dataset.labNav===view;
+    if(on&&b.closest?.('details'))b.closest('details').open=true;
     b.classList.toggle('active',on);
     if(on)b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current');
   });
 }
+function labMenu(button) {
+  const open=button.getAttribute('aria-expanded')!=='true';
+  button.setAttribute('aria-expanded',String(open));
+  document.getElementById('workspaceNav').classList.toggle('menu-open',open);
+}
+function labCloseMenu() {
+  const menu=document.querySelector('.nav-toggle');
+  if(menu?.getAttribute?.('aria-expanded')==='true')labMenu(menu);
+}
 function initLab() {
-  document.body.classList.add('lab-shell');
-  document.querySelector('.side-links').innerHTML = `<button class="nav-item" data-lab-nav="lab" onclick="labOpen('lab')">实验总览</button><p class="nav-label">通话评测流程</p>${labModules.map(([v,n,t,d])=>`<button class="nav-item lab-module" data-lab-nav="${v}" onclick="labOpen('${v}'${v==='loop'?",'conclusion'":''})"><span>${n}</span><span><b>${t}</b><small>${d}</small></span></button>`).join('')}<button class="nav-item" data-lab-nav="run" onclick="labOpen('loop','run')">配置与运行</button><button class="nav-item lab-history" data-lab-nav="history" onclick="labOpen('loop','history')">实验历史 ↗</button>`;
-  const host=document.createElement('section'); host.id='view-lab'; host.hidden=true;
-  host.innerHTML=`<header class="lab-heading"><div><p>音频实验室 / 通话质量</p><h1>听见每一版的变化。</h1><div class="lab-intro">同一段语料，不同的声音与噪声。比较降噪版本，让每次改进都有依据。</div></div><button class="lab-primary" onclick="labOpen('loop','run')">配置与运行 <span>↗</span></button></header>
-  <div class="lab-route" aria-label="实验数据流"><button onclick="labOpen('corpus')">语料</button><i>→</i><button onclick="labOpen('tts')">TTS 音色</button><i>→</i><button onclick="labOpen('voice')">C1–C4 聚类</button><i>→</i><button onclick="labOpen('channel')">六场景信道</button><i>→</i><button onclick="labOpen('denoise')">降噪版本</button><i>→</i><button onclick="labOpen('evaluate')">PQ 评测</button><i>→</i><button onclick="labOpen('loop','conclusion')">听审 · 下一轮</button></div>
-  <div id="labLive" class="lab-live" aria-live="polite">正在读取实验状态…</div>
-  <section class="lab-architecture" aria-labelledby="labArchitectureTitle"><details id="labArchitectureDetails"><summary><img src="/assets/runtime-architecture.webp" alt="评测流程架构预览" width="240" height="143"><span><strong id="labArchitectureTitle">一次评测，如何跑完？</strong><span id="labArchitectureDescription">语料 → TTS → 声线 → 信道 → 降噪 → 评测 → 人工确认</span><span>展开动效 · 流程示意，非本机实时状态</span></span></summary><div class="lab-architecture-stage"><video id="labArchitectureVideo" controls muted playsinline preload="none" poster="/assets/runtime-architecture.webp" aria-describedby="labArchitectureDescription"><source src="/assets/runtime-architecture.webm" type="video/webm"></video></div><div class="lab-architecture-actions"><button id="labArchitectureReplay" class="lab-secondary" type="button">重播动效</button><a class="lab-secondary" href="/architecture.html" target="_blank" rel="noopener">查看交互架构 ↗</a><span id="labArchitectureFeedback" role="status"></span></div><p>首次准备语料、TTS 与声线分组；日常迭代复用缓存。视频为流程演示，不代表任务进度或当前 Provider 就绪数量。</p></details></section>
-  <section class="lab-results"><div class="lab-section-head"><div><h2>每个场景，改善了吗？</h2><p id="labSource">正在读取结果来源…</p></div><div class="lab-switch" aria-label="比较数据来源"><button aria-pressed="true" onclick="labSwitch('round')">本轮比较</button><button aria-pressed="false" onclick="labSwitch('versions')">四版本基准</button></div></div><div id="labCharts" class="lab-charts"></div></section>
-  <details class="lab-trace"><summary>运行记录 <span>Trace · 展开查看</span></summary><div id="labTrace"></div></details>`;
+  const nav=document.querySelector('.side-links');
+  const views=[['lab','比较总览'],['run','配置与运行'],['loop','试听复核'],['history','实验历史']];
+  nav.innerHTML=views.map(([id,label])=>`<button type="button" class="nav-item" data-lab-nav="${id}" onclick="labOpen('${id}')">${label}</button>`).join('')+`
+    <details class="nav-tools"><summary>音频工具</summary>
+      ${labModules.filter(([id])=>id!=='loop').map(([id,,name])=>`<a class="nav-item" data-lab-nav="${id}" href="${id==='voice'?'/#voice':'/tools.html?view='+id}">${name}</a>`).join('')}
+      <a class="nav-item" href="/capture.html">真机采集</a>
+    </details>
+    <a class="nav-item" href="/setup.html">素材准备</a>
+    <a class="nav-item" href="/demo.html">体验示例</a>`;
+  const host=document.createElement('section');host.id='view-lab';host.hidden=true;
+  host.innerHTML=`<header class="overview-title"><h1>比较总览</h1><p>在相同通话场景下，比较两个降噪版本的声音质量。</p></header>
+    <section id="labLive" aria-live="polite">正在读取实验状态…</section>
+    <section class="lab-results"><div class="lab-section-head"><div><h2>场景评分</h2><p id="labSource">正在读取结果来源…</p></div><div id="scoreMode"></div></div><div id="labCharts"></div></section>
+    <details class="lab-trace"><summary>运行记录</summary><div id="labTrace"></div></details>
+    <details class="lab-trace"><summary>评测流程</summary><p class="lab-native-flow">语料 → 合成 → 声线分组 → 信道仿真 → 降噪 → 评分 → 听审</p><a href="/architecture.html">查看流程图 ↗</a></details>`;
   document.querySelector('main').prepend(host);
-  labArchitectureMotion();
   const connection=document.createElement('div');connection.id='labConnection';connection.hidden=true;connection.setAttribute('role','alert');document.querySelector('main').prepend(connection);
   labRefresh();
   setInterval(()=>{ if(!document.hidden){labRefresh();if(labPage==='tts')labPreparePoll();} },5000);
-}
-function labArchitectureMotion(){
-  const video=document.getElementById('labArchitectureVideo'),replay=document.getElementById('labArchitectureReplay'),details=document.getElementById('labArchitectureDetails'),feedback=document.getElementById('labArchitectureFeedback');
-  if(!video||!replay||!details)return;
-  const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  const play=()=>{feedback.textContent='';video.play().catch(()=>{feedback.textContent='未能自动播放，请使用播放控件或查看交互架构。';});};
-  replay.addEventListener('click',()=>{video.currentTime=0;play();});
-  details.addEventListener('toggle',()=>{if(!details.open)video.pause();else if(!reduced)play();});
-  video.addEventListener('error',()=>{feedback.textContent='视频加载失败，可打开交互架构查看完整流程。';});
 }
 async function labRefresh() {
   if(labBusy)return; labBusy=true;
   const epoch=labPollEpoch;
   try {
-    const responses=await Promise.all(['/api/loop/status','/api/loop/job'].map(url=>fetch(url)));
-    if(responses.some(r=>!r.ok))throw new Error('状态接口暂不可用');
-    const [status,job]=await Promise.all(responses.map(r=>r.json()));
+    const [status,job]=await Promise.all(['/api/loop/status','/api/loop/job'].map(labGet));
     if(epoch!==labPollEpoch)return;
     const previousResult=labResultSignature();
     labData={status,job};labRunUncertain=false;
     labConnectionError=false;document.getElementById('labConnection').hidden=true;
     const signature=JSON.stringify([status,job]);
-    if(signature!==labSignature){labSignature=signature;renderLab();if(labPage==='run')labRunStatus();}
+    if(signature!==labSignature){labSignature=signature;renderLab();if(labPage==='run'){const prep=document.getElementById('labRunReadiness');if(prep)prep.innerHTML=labReadiness(status.benchmark);labRunStatus();}}
     if(previousResult!==labResultSignature()&&(labPage==='evaluate'||labPage==='loop'||labPage.startsWith('detail-')))await labPanel();
   } catch(e) {
     if(epoch!==labPollEpoch)return;
     labConnectionError=true;labSignature='';
     const connection=document.getElementById('labConnection');connection.hidden=false;
-    connection.innerHTML=`<strong>暂时无法连接实验服务</strong><p>${esc(e.message)} · 已显示的数据暂未更新。</p><button class="lab-secondary" onclick="labRefresh()">重新连接</button>`;
+    connection.innerHTML=`<strong>暂时无法连接实验服务</strong><p>${esc(e.message)} · 已显示的数据暂未更新。</p><p>服务可能尚未启动或已关闭。回到项目文件夹，双击「启动.bat」，保持服务窗口打开，然后重新连接。关闭页面不会取消后台任务。</p><button class="lab-secondary" onclick="labRefresh()">重新连接</button>`;
     document.getElementById('labExecution').textContent='连接中断 · 状态暂未更新';
     if(!labData){document.getElementById('labLive').textContent='连接恢复后显示实验状态。';document.getElementById('labSource').textContent='结果暂不可用';}
     const start=document.getElementById('labStart');if(start)start.disabled=true;
@@ -96,18 +102,31 @@ function labCurrent(){
 function renderLab(){
   if(!labData)return;
   const {status,job}=labData,{result,label}=labCurrent();
-  const judge=result?.judge||{}, baseline=String(result?.baseline||status.baseline||'—').toUpperCase(), candidate=String(result?.candidate||status.candidate||'—').toUpperCase();
-  const running=job.state==='running';
-  const indicator=document.getElementById('labExecution');if(indicator)indicator.textContent=running?`运行中 · ${job.done??0}/${job.total??0}`:job.result?.status==='ok'?'结果就绪 · 待人工复核':job.state==='error'?'本轮运行失败':'当前无运行任务';
-  const archived=job.result?.status!=='ok' && Boolean(result);
-  const action=result?.decision?.action;
-  const title=running?'实验正在运行':job.state==='error'?'本轮运行未完成':!result?'从一次公平的比较开始':action==='accept'?`建议晋级 ${candidate}`:action==='accept_conditional'?`建议有条件晋级 ${candidate}`:action==='iterate'?`建议保留 ${baseline}`:'查看本轮判定';
-  document.getElementById('labLive').innerHTML=`<div class="lab-verdict"><span>${esc(running?job.stage||'运行中':label)}</span><h2>${archived&&!running?'历史判定：':''}${esc(title)}</h2><p>${esc(running?job.message||'正在处理测试样本':result?`${baseline} → ${candidate} · 固定条件下比较`:'先准备音色与场景，再配置要比较的版本。')}</p></div><div class="lab-key"><span>${running?'已完成样本':'常规平均 ΔPQ'}</span><strong>${running?`${job.done??0} / ${job.total??'—'}`:labSigned(judge.regular_delta)}</strong></div><button class="lab-secondary" onclick="labOpen('loop','${running||!result?'run':archived?'history':'conclusion'}')">${running?'查看实时状态':archived?'查看历史判定':result?'进入复核':'开始配置'} →</button>`;
+  const baseline=String(result?.baseline||status.baseline||'—').toUpperCase(), candidate=String(result?.candidate||status.candidate||'—').toUpperCase();
+  const running=job.state==='running', failed=job.state==='error';
+  const archived=Boolean(result)&&result!==job.result;
+  const pending=Boolean(result)&&!archived;
+  document.getElementById('labExecution').textContent=running?'正在评测':failed?'上次运行失败':pending?'结果就绪 · 待人工复核':'当前无运行任务';
+  window.renderComparison?.({
+    result, label, baseline, candidate, archived, running, failed, job,
+    preparation:labNextComparison(status.benchmark), readiness:status.benchmark?.readiness, mode:labMode,
+    delta:labSigned(result?.judge?.regular_delta), onModeChange:labSwitch
+  });
   const summary=status.version_summary||{};
-  document.getElementById('labSource').textContent=labMode==='versions'?`四版本基准 · ${summary.shared_samples??0} 个共同样本${summary.status!=='ok'?' · 覆盖不足，暂不推荐版本':''}`:`${label} · ${result?.rows?.length??0} 个样本 · PQ 越高越好`;
-  document.querySelectorAll('.lab-switch button').forEach((b,i)=>b.setAttribute('aria-pressed',String((i===0)===(labMode==='round'))));
-  document.querySelector('.lab-switch button').textContent=archived?'最近已完成比较':'本轮比较';
-  document.getElementById('labCharts').innerHTML=labScenes.map(([id,name,snr,level])=>{
+  const source=document.getElementById('labSource');
+  source.textContent=labMode==='versions'?`四版本基准 · ${summary.shared_samples??0} 个共同样本${summary.status!=='ok'?' · 覆盖不足，暂不推荐版本':''}`:`${label} · ${result?.rows?.length??0} 个样本 · PQ 越高越好`;
+  if(labMode==='versions' && summary.status==='historical'){
+    source.textContent=summary.message+' ';
+    const link=document.createElement('a');
+    link.href='/api/loop/benchmark/history/latest';
+    link.textContent='下载最近一次历史排名';
+    source.append(link);
+  }
+  const multi=labMode==='versions';
+  const chartVersions=multi?['V1','V2','V3','V4']:[baseline,candidate];
+  const headers=['通话场景',...chartVersions.map((v,i)=>multi?v:(i?'候选 ':'基准 ')+v),...(multi?[]:['分差'])];
+  const head=`<div class="score-row score-head" aria-hidden="true">${headers.map(h=>`<span>${esc(h)}</span>`).join('')}<span></span></div>`;
+  const sceneRows=labScenes.map(([id,name,snr])=>{
     let versions,values,count,missing=0;
     if(labMode==='versions'){
       const scene=(summary.scenes||[]).find(s=>Number(s.snr_db)===snr);
@@ -119,21 +138,45 @@ function renderLab(){
       versions=[baseline,candidate];values=[mean('baseline_pq'),mean('candidate_pq')];count=rows.length;
     }
     const delta=values.length===2&&values.every(v=>typeof v==='number')?values[1]-values[0]:null;
-    return `<button class="lab-scene" data-scene="${id}" onclick="labInspect('${id}')"><div class="lab-scene-head"><h3>${name}</h3><span title="场景参考环境声级；仿真参数保留在实验明细中">约 ${level} dB</span></div>${labPlot(versions,values)}<div class="lab-scene-foot"><strong>${labMode==='round'?labSigned(delta):'查看版本表现'}</strong><span>${missing?`${count} 对有效 · ${missing} 条缺测`:count===0?'暂无样本':labMode==='round'?'新版 − 当前':'基准数据'} <b>↗</b></span></div></button>`;
+    const cells=values.map((v,i)=>`<span class="score-cell" aria-label="${esc(versions[i])} ${labNum(v)}"><span>${labNum(v)}</span></span>`).join('');
+    const countLabel=missing?`${count} 对有效 · ${missing} 条缺测`:multi?'':`${count} 对样本`;
+    return `<button type="button" class="lab-scene score-row" data-scene="${id}" onclick="labInspect('${id}')"><span class="scene-name">${name}<small>${countLabel}</small></span>${cells}${multi?'':`<strong class="score-delta ${delta<0?'negative':''}" aria-label="分差 ${labSigned(delta)}">${labSigned(delta)}</strong>`}<span class="row-arrow" aria-hidden="true">›</span></button>`;
   }).join('');
+  const hasScores=multi?(summary.scenes||[]).some(s=>Object.values(s.scores||{}).some(Number.isFinite)):Boolean(result?.rows?.length);
+  document.getElementById('labCharts').innerHTML=hasScores?`<div class="score-list ${multi?'four-versions':''}">${head}${sceneRows}</div>`:'<p class="scores-empty">暂无场景评分。完成对应比较后，这里会显示各场景的得分。</p>';
   const events=job.events||[];
   document.getElementById('labTrace').innerHTML=events.length?events.slice(-24).map(e=>`<div><time>${esc(e.time||e.at||e.timestamp||'')}</time><b>${esc(e.stage||e.title||e.type||'事件')}</b><span>${esc(e.message||e.detail||'')}</span></div>`).join(''):'<p>当前没有运行中的 Trace。历史实验的配置与判定保存在实验历史中。</p>';
 }
-function labPlot(versions,values){
-  const points=values.map((v,i)=>({x:34+i*292/(values.length-1),y:164-(typeof v==='number'?Math.max(0,Math.min(10,v)):0)*14,v}));
-  const valid=points.filter(p=>typeof p.v==='number'&&Number.isFinite(p.v));
-  const line=valid.length===points.length?`<path class="lab-area" d="M${points[0].x},164 ${points.map(p=>`L${p.x},${p.y}`).join(' ')} L${points.at(-1).x},164 Z"/><polyline points="${points.map(p=>`${p.x},${p.y}`).join(' ')}"/>`:'';
-  return `<svg viewBox="0 0 360 202" role="img" aria-label="${esc(versions.map((v,i)=>`${v}: ${labNum(values[i])}`).join('，'))}">${[0,5,10].map(v=>`<line x1="34" x2="326" y1="${164-v*14}" y2="${164-v*14}"/><text x="4" y="${168-v*14}" class="lab-axis">${v}</text>`).join('')}${line}${valid.map(p=>`<circle cx="${p.x}" cy="${p.y}" r="4"/><text x="${p.x}" y="${p.y-12}" text-anchor="middle" class="lab-value">${labNum(p.v)}</text>`).join('')}${versions.map((v,i)=>`<text x="${points[i].x}" y="193" text-anchor="middle">${esc(v.toUpperCase())}</text>`).join('')}${!valid.length?'<text x="180" y="98" text-anchor="middle">等待实验结果</text>':''}</svg>`;
+function labNextComparison(benchmark){
+  if(!benchmark)return {description:'等待本机素材检查。',href:'/setup.html',action:'查看准备情况'};
+  if(benchmark.ready)return {description:'素材已就绪，可以选择基准和候选版本。',href:'#run',action:'选择版本'};
+  const required=[['voice','参考音色'],['noise','场景噪声'],['dut','降噪算法'],['evaluator','评分模型']];
+  const missing=required.filter(([key])=>benchmark.readiness?.[key]===false);
+  return missing.length?{description:'待准备：'+missing.map(([,name])=>name).join('、')+'。',href:`/setup.html#${missing[0][0]}`,action:`准备${missing[0][1]}`}:{description:'请检查本机素材和评测依赖。',href:'/setup.html',action:'查看准备情况'};
 }
 function labInspect(id){labOpen('detail-'+id);}
-async function labGet(url){const r=await fetch(url);if(!r.ok)throw new Error(`读取失败 (${r.status})`);return r.json();}
-async function labPost(url,payload){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok||d.status==='error')throw new Error(d.message||d.detail||'操作未完成');return d;}
-function labPanelHead(title,description){return `<header class="lab-heading"><div><p>通话评测流程</p><h1>${title}</h1><div class="lab-intro">${description}</div></div><button class="lab-secondary" onclick="labOpen('lab')">返回实验总览</button></header>`;}
+async function labRequest(url,options={},decode=r=>r.json(),timeoutMs=30000){
+ const controller=new AbortController();let timer;
+ const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{reject(new Error(options.method==='POST'?'请求等待超时，操作可能已提交。请先重新读取状态，不要重复提交。':'读取超时，请重新连接；后台任务可能仍在运行。'));controller.abort();},timeoutMs);});
+ try{return await Promise.race([(async()=>{
+  let r;try{r=await fetch(url,{...options,signal:controller.signal});}catch(e){throw new Error('无法连接本地服务，请运行「启动.bat」后重新连接。');}
+  if(!r.ok){let d;try{d=await r.json();}catch{}const detail=typeof d?.message==='string'?d.message:typeof d?.detail==='string'?d.detail:'';throw new Error(detail||(r.status===422?'输入信息不完整或格式不正确，请检查后重试。':`服务请求失败（HTTP ${r.status||'未知'}），请查看服务窗口后重试。`));}
+  try{return await decode(r);}catch{throw new Error('服务返回的数据无法读取，请重新连接后重试。');}
+ })(),timeout]);}finally{clearTimeout(timer);}
+}
+async function labGet(url){return labRequest(url);}
+async function labPost(url,payload){const d=await labRequest(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)},r=>r.json(),60000);if(d.status==='error')throw new Error(typeof d.message==='string'?d.message:'操作未完成，请检查输入后重试。');return d;}
+function labReadiness(benchmark){
+ if(!benchmark)return '<p>正在读取准备状态…</p>';
+ const items=[['voice','参考音色','voice'],['noise','六场景噪声','noise'],['dut','降噪算法','dut'],['evaluator','评测模型','evaluator']];
+ const prep=labNextComparison(benchmark);
+ const checks=items.map(([k,label,anchor])=>`<a class="${benchmark.readiness?.[k]?'ready':'missing'}" href="/setup.html#${anchor}">${label} · ${benchmark.readiness?.[k]?'已就绪':'待准备'}</a>`).join('');
+ return `<div class="run-prep-summary"><div><h2>${benchmark.ready?'素材已就绪':'准备评测素材'}</h2><p>${prep.description}</p></div>${benchmark.ready?'':`<a href="${prep.href}">${prep.action} →</a>`}</div><details class="run-checks"><summary>素材检测明细</summary><div class="lab-preflight">${checks}</div><button class="lab-secondary" type="button" onclick="labRefresh()">重新检查</button></details>`;
+
+}
+function labTerms(){return `<details class="lab-explain"><summary>这些词是什么意思？</summary><p>基准（baseline）是当前采用的版本；候选（candidate）是这次准备比较的新版本。实验（experiment）把本次配置、运行和确认记录放在一起。</p><p>PQ 是客观感知质量评分，越高越好；ΔPQ = 候选 − 基准，正值表示提高。常规平均不包含极端地铁场景，晋级还要检查各场景与极端回退。</p><p>Gate 是晋级前必须满足的检查条件；Promote 表示晋级，Keep 表示保留基准，Reject 表示放弃本轮临时结果。页面按 Gate 提供可采纳的建议，你可以确认或放弃；不会自动晋级。</p></details>`;}
+
+function labPanelHead(title,description){return `<header class="lab-heading"><div><h1>${title}</h1><div class="lab-intro">${description}</div></div><button class="lab-secondary" onclick="labOpen('lab')">返回实验总览</button></header>`;}
 async function labPanel(){
   const request=++labPanelRequest, panel=document.getElementById('labPanel');
   const mod=labModules.find(m=>m[0]===labPage);
@@ -162,31 +205,31 @@ async function labPanel(){
     }else if(page==='tts'){
       const [d,job,providers]=await Promise.all([labGet('/api/voice/cohorts'),labGet('/api/voice/cohorts/job'),labGet('/api/providers')]);description='同一段文本，多种音色。当前流程优先复用已生成的测试音频。';
       if(request!==labPanelRequest)return;
-      labCohorts=d.cohorts||[];labPrepareJob=job;labTTSProvider=(providers.providers||[]).find(p=>p.id==='minimax-speech-2.8-turbo');
+      labCohorts=d.cohorts||[];labPrepareJob=job;labTTSProviders=(providers.providers||[]).filter(p=>p.slot_id==='03_tts');labTTSProvider=labTTSProviders.find(p=>p.id===labTTSProvider?.id)||labTTSProviders.find(p=>p.default)||labTTSProviders[0];
       const active=labCohorts.find(c=>c.active);
       content=`<section class="lab-explain"><span>当前测试集</span><h2>${esc(active?.name||'尚未选择测试集')}</h2><div class="lab-clusters"><article><strong>${active?.completed_count??0}</strong><p>已缓存音色</p></article><article><strong>${active?.n_clusters??0}</strong><p>声线簇</p></article></div><p>${esc(active?active.provider+' · '+active.model:'准备音频缓存后再进行评测。')}</p></section><button class="lab-primary" onclick="labOpen('voice')">查看声线分布 →</button>`;
-      content+=`<section class="lab-explain"><h2>准备测试音色</h2><p>优先选择已有缓存；新的生成请求只在预览并确认后发送。</p><div id="labCohortCache"></div><details id="labPrepareDetails" ${active?'':'open'}><summary>准备一组新音色 · 26 音色 / C1–C4</summary><form id="labPrepareForm" onsubmit="labPreviewPrepare(event)"><label>资源标签<input id="labPrepareLabel" maxlength="80" required oninput="labRememberPrepareLabel(this.value)" value="${esc(labPrepareLabel)}" placeholder="例如：普通话参考音色"></label><p>普通话系统音色 · seed 42 · 使用服务端默认固定探针</p><button class="lab-secondary" id="labPreparePreview">预览调用量</button></form></details><p id="labPrepareFeedback" role="status">${esc(labPrepareMessage)}</p><div id="labPrepareJob" role="status"></div><p><a href="/setup.html#voice">音色、噪声与模型准备指南 ↗</a></p></section>`;
+      content+=`<section class="lab-explain"><h2>准备测试音色</h2><p>优先选择已有缓存；新的生成请求只在预览并确认后发送。</p><div id="labProviderControls">${labProviderControls()}</div><div id="labCohortCache"></div><details id="labPrepareDetails" ${active?'':'open'}><summary>准备一组新音色 · 26 音色 / C1–C4</summary><form id="labPrepareForm" onsubmit="labPreviewPrepare(event)"><label>资源标签<input id="labPrepareLabel" maxlength="80" required oninput="labRememberPrepareLabel(this.value)" value="${esc(labPrepareLabel)}" placeholder="例如：普通话参考音色"></label><p>普通话系统音色 · seed 42 · 使用服务端默认固定探针</p><button class="lab-secondary" id="labPreparePreview">预览调用量</button></form></details><p id="labPrepareFeedback" role="status">${esc(labPrepareMessage)}</p><div id="labPrepareJob" role="status"></div><p><a href="/setup.html#voice">音色、噪声与模型准备指南 ↗</a></p></section>`;
     }else if(page==='channel'){
       const noise=await labGet('/api/channel/noise/scenes');
       description='干净语音经过噪声与 Opus 编解码，再交给降噪算法。颜色始终对应同一场景。';
       content=`<div class="lab-charts">${noise.scenes.map(({id,label,level_db,preview,preview_ready})=>`<article class="lab-noise" data-scene="${esc(id)}"><h2>${esc(label)}</h2><strong>约 ${level_db}<small> dB · 参考环境声级</small></strong>${preview_ready?labNoisePlayer(id,label,preview):'<p>噪声预览尚未准备</p>'}</article>`).join('')}</div><div class="lab-explain"><h2>固定信道，再比较版本</h2><p>固定基准使用 Opus 宽带 16 kHz、16 kbps VBR，随机种子 42。六场景使用相同音色；信道输出再交给每个降噪版本。</p><p>环境声级仅作场景参考，不是播放音量的实测值；实际噪声注入以实验记录的 SNR 为准。</p></div><button class="lab-primary" onclick="labOpen('denoise')">下一步：降噪版本 →</button>`;
     }else if(page==='denoise'){
       const d=await labGet('/api/loop/options');description='改变降噪版本，固定其余条件。每次对比留下配置、评分与判定。';
-      content=`<div class="lab-clusters">${(d.versions||[]).map(v=>`<article><h2>${esc(v.id.toUpperCase())}</h2><p>${esc(v.label)}</p></article>`).join('')}</div><button class="lab-primary" onclick="labOpen('loop','run')">选择比较版本 →</button>`;
+      content=`<section class="lab-explain"><h2>内置示例与用户版本</h2><p>V1–V4 是 noisereduce 的四组参数，不是四个独立模型。用户版本沿用相同的比较、试听与人工确认流程；四版本基准仍只展示 V1–V4。</p><a href="/setup.html#dut">添加算法与用户版本 →</a></section><div class="lab-prose-list lab-dut-versions">${(d.versions||[]).map(v=>`<article><h2>${esc(v.id)}</h2><p>${/^v[1-4]$/.test(v.id)?'内置示例':'用户版本'} · ${esc(v.model)} · ${v.ready?'依赖已就绪':'尚未就绪，请检查算法依赖与权重'}</p><p>${esc(labVersionParameters(v))}</p>${!v.ready?'<a href="/setup.html#dut">查看降噪准备步骤 →</a>':''}</article>`).join('')}</div><button class="lab-primary" onclick="labOpen('loop','run')">选择比较版本 →</button>`;
     }else if(page==='evaluate'){
       description='AudioBox PQ 为主要客观指标。先看六场景变化，再检查 Gate 与原始评分。';
       const {result}=labCurrent();const j=result?.judge||{};
-      content=`<p>${esc(labCurrent().label)}</p><div class="lab-clusters"><article><h2>当前版本</h2><strong>${labNum(j.baseline_regular_pq)}</strong></article><article><h2>候选版本</h2><strong>${labNum(j.candidate_regular_pq)}</strong></article><article><h2>平均 ΔPQ</h2><strong>${labSigned(j.regular_delta)}</strong></article></div><div class="lab-prose-list">${(j.gate_checks||[]).map(g=>`<article><span>${g.pass?'通过':'未通过'}</span><h2>${esc(g.label)}</h2><p>${esc(g.actual)} · 要求 ${esc(g.threshold)}</p></article>`).join('')}</div><button class="lab-primary" onclick="labOpen('lab')">查看六场景图 →</button>`;
+      content=`<p>${esc(labCurrent().label)}</p>${labEvidenceScope(result?.evidence_tier)}<div class="lab-clusters"><article><h2>当前版本</h2><strong>${labNum(j.baseline_regular_pq)}</strong></article><article><h2>候选版本</h2><strong>${labNum(j.candidate_regular_pq)}</strong></article><article><h2>平均 ΔPQ</h2><strong>${labSigned(j.regular_delta)}</strong></article></div><div class="lab-prose-list">${(j.gate_checks||[]).map(g=>`<article><span>${g.pass?'通过':'未通过'}</span><h2>${esc(g.label)}</h2><p>${esc(g.actual)} · 要求 ${esc(g.threshold)}</p></article>`).join('')}</div><button class="lab-primary" onclick="labOpen('lab')">查看场景评分 →</button>`;
     }else if(page==='run'){
       const d=await labGet('/api/loop/options');labOptions=d;description='复用测试音频，在相同条件下比较两个版本。';const s=labData.status;
       const baseline=s.baseline||d.versions[0]?.id;
-      content=`<div class="lab-preflight">${Object.entries(s.benchmark?.readiness||{}).map(([k,v])=>`<span class="${v?'ready':'missing'}">${v?'✓':'○'} ${{voice:'音色缓存',noise:'六场景噪声',dut:'降噪版本',evaluator:'PQ 评测'}[k]||esc(k)}</span>`).join('')}</div><form id="labRunForm" onsubmit="labSubmitRun(event)"><div class="lab-form-row"><label>当前基准<select id="labBaseline" onchange="labCandidates()" ${s.baseline?'disabled':''}>${d.versions.map(v=>`<option value="${esc(v.id)}" ${v.id===baseline?'selected':''}>${esc(v.label)}</option>`).join('')}</select></label><span>→</span><label>候选版本<select id="labCandidate">${d.versions.filter(v=>v.id!==baseline).map(v=>`<option value="${esc(v.id)}" ${v.id===s.candidate?'selected':''}>${esc(v.label)}</option>`).join('')}</select></label></div><details class="lab-explain"><summary>本轮固定条件</summary><p>${esc(s.benchmark?.voice_set)} · ${esc(s.benchmark?.scene_set)}</p><p>${esc(s.benchmark?.evaluator)}</p><p>沿用当前配置，缓存命中时直接复用。运行可能调用判定模型，不重新生成 TTS。</p></details><div class="lab-actions"><button class="lab-primary" id="labStart">保存配置并运行</button><button type="button" class="lab-secondary" onclick="labNewDialog()">新建实验</button></div><p id="labRunFeedback" role="status"></p></form><section id="labRunStatus" class="lab-explain"></section>`;
+      content=`<section id="labRunReadiness">${labReadiness(s.benchmark)}</section><details id="labRunConfiguration" ${labData?.job?.result?.status==='ok'?'':'open'}><summary>比较版本</summary><form id="labRunForm" onsubmit="labSubmitRun(event)"><div class="lab-form-row"><label>当前基准<select id="labBaseline" onchange="labCandidates()" ${s.baseline?'disabled':''}>${d.versions.map(v=>`<option value="${esc(v.id)}" ${v.id===baseline?'selected':''}>${esc(v.label)}${v.ready===false?' · 未就绪':''}</option>`).join('')}</select></label><span>→</span><label>候选版本<select id="labCandidate"><option value="" ${s.candidate?'':'selected'}>请选择待验证的版本</option>${d.versions.filter(v=>v.id!==baseline).map(v=>`<option value="${esc(v.id)}" ${v.id===s.candidate?'selected':''}>${esc(v.label)}${v.ready===false?' · 未就绪':''}</option>`).join('')}</select></label></div><p>V1–V4 为内置示例；用户版本包含固定参数身份。标注未就绪的版本需先完成 <a href="/setup.html#dut">算法与权重配置</a>。</p><details class="lab-explain"><summary>本轮固定条件</summary><p>${esc(s.benchmark?.voice_set)} · ${esc(s.benchmark?.scene_set)}</p><p>${esc(s.benchmark?.evaluator)}</p><p>沿用当前配置，缓存命中时直接复用。运行可能调用判定模型，不重新生成 TTS。</p></details><div class="lab-actions"><button class="lab-primary" id="labStart">保存配置并运行</button><button type="button" class="lab-secondary" onclick="labNewDialog()">新建实验</button></div><p id="labRunFeedback" role="status"></p></form></details><section id="labRunStatus" class="lab-explain" aria-label="运行状态"></section>${labTerms()}`;
     }else if(page==='history'){
       description='按实验查看确认过的结果。展开一轮，查看判定依据与场景评分。';
       const archive=await labGet('/api/loop/archive');const seen=new Set();labHistory=[...(labData.status.rounds||[]),...(archive.rounds||[])].filter(r=>{const key=[r.experiment_id,r.round,r.time].join('|');if(seen.has(key))return false;seen.add(key);return true;}).sort((a,b)=>String(b.time).localeCompare(String(a.time)));
-      content=`<div class="lab-actions"><button class="lab-secondary" onclick="labReport()">查看实验报告</button></div><div class="lab-prose-list">${labHistory.map((r,i)=>`<details class="lab-history-round"><summary>第 ${esc(r.round)} 轮 · ${esc(r.baseline)} → ${esc(r.candidate)} <span>${esc(r.time)} · ΔPQ ${labSigned(r.judge?.regular_delta)}</span></summary><p>${esc(r.decision?.reason||labActionLabel(r.decision?.action))}</p>${labSceneSummary(r.rows||[])}<details class="lab-raw-evidence"><summary>查看 ${r.rows?.length??0} 条逐样本证据</summary>${labRowsTable(r.rows||[])}</details></details>`).join('')||'<p>还没有已确认的实验。</p>'}</div>`;
+      content=`<div class="lab-actions"><button class="lab-secondary" onclick="labReport()">查看实验报告</button></div><div class="lab-prose-list">${labHistory.map(r=>`<details class="lab-history-round" ${r===labCurrent().result?'open':''}><summary>第 ${esc(r.round)} 轮 · ${esc(r.baseline)} → ${esc(r.candidate)} <span>${esc(r.time)} · ΔPQ ${labSigned(r.judge?.regular_delta)} · ${esc(labEvidenceLabel(r.evidence_tier))}</span></summary><p>${esc(r.decision?.reason||labActionLabel(r.decision?.action))}</p>${labSceneSummary(r.rows||[])}<details class="lab-raw-evidence"><summary>查看 ${r.rows?.length??0} 条逐样本证据</summary>${labRowsTable(r.rows||[])}</details></details>`).join('')||'<p>还没有已确认的实验。</p>'}</div>`;
     }else if(page==='loop'){
-      description='先听 A/B 差异，再结合工程 Gate 决定是否采用本轮建议。';content=labReview();
+      description='先查看证据并听 A/B 差异，再按晋级检查条件决定是否采用本轮建议。';content=labReview()+labTerms();
     }
     if(request!==labPanelRequest)return;
     panel.innerHTML=labPanelHead(mod?mod[2]:page==='run'?'配置与运行':'实验历史',description)+content;
@@ -197,7 +240,21 @@ async function labPanel(){
   }catch(e){if(request===labPanelRequest)panel.innerHTML=labPanelHead(mod?mod[2]:labPage==='run'?'配置与运行':labPage.startsWith('detail-')?'场景详情':'实验历史','数据暂时无法读取，请重试。')+`<p role="alert">${esc(e.message)}</p><button class="lab-secondary" onclick="labPanel()">重新读取</button>`;}
 }
 // Resource preparation uses the existing Cohort APIs; no generation on page entry.
-let labCohorts=[],labChosenCohort=null,labTTSProvider=null,labPrepareJob={state:'idle'},labPrepareBusy=false,labPreparePolling=false,labPrepareUncertain=false,labPrepareEpoch=0,labPrepareLabel='',labPrepareMessage='',labPrepareReadError='';
+let labCohorts=[],labChosenCohort=null,labTTSProvider=null,labTTSProviders=[],labPrepareJob={state:'idle'},labPrepareBusy=false,labPreparePolling=false,labPrepareUncertain=false,labPrepareEpoch=0,labPrepareLabel='',labPrepareMessage='',labPrepareReadError='';
+function labProviderControls(){
+ const p=labTTSProvider;
+ return `<label>TTS Provider<select id="labTTSProvider" onchange="labSelectProvider(this.value)">${labTTSProviders.map(row=>`<option value="${esc(row.id)}" ${row.id===p?.id?'selected':''}>${esc(row.name||row.id)}${row.ready?'':' · 未就绪'}</option>`).join('')||'<option>没有已注册的 Provider</option>'}</select></label><p>模型：${esc(p?.identity?.model||'尚未配置')} · ${p?.ready?'配置已检测到，尚不代表真实合成成功':'尚未就绪'}</p><p>${esc(p?.message||'')}${p?.missing?.length?' 缺项：'+esc(p.missing.join('、')):''}</p><p>Key 只保存在本机 .env；切换只影响下一次新建资源。<a href="/setup.html#voice">配置与扩展说明 →</a></p>`;
+}
+function labSelectProvider(id){
+ if(labPrepareBusy||labPrepareUncertain||labPrepareJob.state==='running')return;
+ const p=labTTSProviders.find(row=>row.id===id);if(!p)return;
+ labTTSProvider=p;labPrepareMessage='';
+ const host=document.getElementById('labProviderControls');if(host)host.innerHTML=labProviderControls();
+ labPrepareStatus();
+}
+function labVersionParameters(v){
+ return Object.entries(v).filter(([k])=>!['id','model','label','ready','dut_identity'].includes(k)).map(([k,value])=>`${k}: ${typeof value==='object'?JSON.stringify(value):value}`).join(' · ');
+}
 function labRememberPrepareLabel(value){labPrepareLabel=value;}
 function labCohortReady(c){return c?.status==='ready'&&c.completed_count===26&&c.requested_count===26;}
 function labChooseCohort(id){if(labPrepareBusy)return;labChosenCohort=id;labOpen('voice');}
@@ -211,11 +268,12 @@ function labCohortControls(c){
 }
 function labPrepareStatus(){
  const job=labPrepareJob,host=document.getElementById('labPrepareJob');
- if(host)host.innerHTML=`<h2>${{idle:'尚未启动生成',running:'正在准备音色',done:'音色已就绪',partial:'部分完成，请补齐',error:'生成失败',cancelled:'已暂停，缓存保留'}[job.state]||'状态未知'}</h2><p>${esc(job.message)}</p>${job.total?`<progress max="${Number(job.total)}" value="${Number(job.done)||0}"></progress><p>${job.done??0} / ${job.total} 个音色</p>`:''}${job.state==='running'?'<button class="lab-secondary" data-prepare-control onclick="labPausePrepare()">请求暂停</button>':''}`;
+ if(host)host.innerHTML=`<h2 role="status">${{idle:'尚未启动生成',running:'正在准备音色',done:'音色已就绪',partial:'部分完成，请补齐',error:'生成失败',cancelled:'已暂停，缓存保留'}[job.state]||'状态未知'}</h2><p>${esc(job.message)}</p>${job.total?`<progress aria-label="已生成音色" max="${Number(job.total)}" value="${Number(job.done)||0}"></progress><p>${job.done??0} / ${job.total} 个音色</p>`:''}${job.state==='running'?'<button class="lab-secondary" data-prepare-control onclick="labPausePrepare()">请求暂停</button>':''}`;
  const locked=labPrepareBusy||labPrepareUncertain||job.state==='running';
  ['labPreparePreview','labPrepareLabel'].forEach(id=>{const el=document.getElementById(id);if(el)el.disabled=locked||labTTSProvider?.ready!==true;});
+ const selector=document.getElementById('labTTSProvider');if(selector)selector.disabled=locked;
  document.querySelectorAll('#labCohortCache [data-prepare-control]').forEach(b=>b.disabled=locked);
- const feedback=document.getElementById('labPrepareFeedback');if(feedback)feedback.textContent=labPrepareReadError||labPrepareMessage||(labTTSProvider?.ready===true?'':'MiniMax Provider 尚未就绪；已有缓存仍可查看和聚类，请检查准备指南。');
+ const feedback=document.getElementById('labPrepareFeedback');if(feedback)feedback.textContent=labPrepareReadError||labPrepareMessage||(labTTSProvider?.ready===true?'':'当前 Provider 尚未就绪；已有缓存仍可查看和聚类，请按上方缺项配置。');
 }
 async function labPreparePoll(){
  if(labPreparePolling||labPrepareBusy||labPage!=='tts')return;labPreparePolling=true;const epoch=labPrepareEpoch;
@@ -227,15 +285,18 @@ async function labPreviewPrepare(event,index){
  event?.preventDefault();if(labPrepareBusy||labPrepareUncertain||labPrepareJob.state==='running')return;
  if(event)labPrepareLabel=document.getElementById('labPrepareLabel').value;
  const cached=index===undefined?null:labCohorts[index];
- const payload={benchmark:true,count:26,seed:cached?.seed??42,language_scope:cached?.language_scope||'mandarin',kinds:['system'],version_label:cached?.version_label||(cached?'续跑 · '+cached.id:labPrepareLabel.trim())};
+ const identity=cached?.identity||labTTSProvider?.identity;
+ const provider=cached?.identity?labTTSProviders.find(p=>p.id===identity.provider_id):labTTSProvider;
+ if(cached&&!cached.identity){labPrepareMessage='旧缓存缺少 Provider 身份，不能安全续跑；完整缓存仍可复用，请另建一组音色。';labPrepareStatus();return;}
+ const payload={...(identity?{provider_id:identity.provider_id,model:identity.model,parameters:identity.parameters}:{}),benchmark:true,count:26,seed:cached?.seed??42,language_scope:cached?.language_scope||'mandarin',kinds:['system'],version_label:cached?.version_label||(cached?'续跑 · '+cached.id:labPrepareLabel.trim())};
  if(cached){payload.cohort_id=cached.id;payload.probe_text=cached.probe_text;}
  if(!payload.version_label){labPrepareMessage='请填写可读的资源标签。';labPrepareStatus();return;}
- if(labTTSProvider?.ready!==true){labPrepareMessage='MiniMax Provider 尚未就绪，请检查准备指南。';labPrepareStatus();return;}
+ if(provider?.ready!==true){labPrepareMessage='生成所需 Provider 尚未就绪，请按准备指南配置。';labPrepareStatus();return;}
  labPrepareBusy=true;labPrepareMessage='正在预览调用量，不生成音频…';labPrepareStatus();
  try{
   const plan=await labPost('/api/voice/cohorts/plan',payload);if(plan.selected_count!==26)throw new Error('固定参考集需要 26 个不同音色；目录不足，未启动生成。');
   if(labPage!=='tts')return;
-  labDialog(cached?'确认补齐音色':'确认准备音色',`<p>${esc(labTTSProvider.name)} · ${esc(plan.version_label)}</p><p>26 个音色；最多 ${esc(plan.api_calls)} 次生成调用，实际以缓存复用和服务反馈为准，不是精确费用。</p>${cached?`<p>续用 ${esc(cached.name)}；已有完整缓存保留，只补缺失样本。</p>`:''}<p>${esc(plan.probe_text)}</p><details><summary>查看所选音色</summary><p>${(plan.voices||[]).map(v=>esc(v.name||v.voice_id)).join('、')}</p></details><p>确认后可能产生真实 API 费用。离开页面不会取消，暂停会在当前音色请求结束后生效。</p>`,()=>labStartPrepare({...payload,probe_text:plan.probe_text},cached?.id));
+  labDialog(cached?'确认补齐音色':'确认准备音色',`<p>${esc(provider?.name||payload.provider_id)} · ${esc(plan.identity?.model||payload.model)} · ${esc(plan.version_label)}</p><p>26 个音色；最多 ${esc(plan.api_calls)} 次生成调用，实际以缓存复用和服务反馈为准，不是精确费用。</p>${cached?`<p>续用 ${esc(cached.name)}；已有完整缓存保留，只补缺失样本。</p>`:''}<p>${esc(plan.probe_text)}</p><details><summary>查看所选音色</summary><p>${(plan.voices||[]).map(v=>esc(v.name||v.voice_id)).join('、')}</p></details><p>确认后可能产生真实 API 费用。离开页面不会取消，暂停会在当前音色请求结束后生效。</p>`,()=>labStartPrepare({...payload,...(plan.identity?{provider_id:plan.identity.provider_id,model:plan.identity.model,parameters:plan.identity.parameters}:{}),probe_text:plan.probe_text},cached?.id));
   labPrepareMessage='预览完成；取消不会发送生成请求。';
  }catch(e){labPrepareMessage=e.message;}
  finally{labPrepareBusy=false;if(labPage==='tts')labPrepareStatus();}
@@ -269,10 +330,13 @@ async function labCohortAction(c,action,payload){
  catch(e){labPrepareMessage=`操作失败：${e.message}`;throw e;}
  finally{labPrepareBusy=false;if(labPage==='voice')await labPanel();}
 }
+function labElapsed(start){const seconds=Math.max(0,Math.floor((Date.now()-Date.parse(start))/1000));return Number.isFinite(seconds)?`已用时 ${Math.floor(seconds/60)} 分 ${seconds%60} 秒`:'开始时间暂不可用';}
 function labRunStatus(){
  const host=document.getElementById('labRunStatus');if(!host||!labData)return;
  const j=labData.job,ready=labData.status.benchmark,pending=j.result?.status==='ok';
- host.innerHTML=`<h2>${{idle:'等待开始',running:'正在评测',done:'结果已生成',error:'运行失败',cancelled:'已取消'}[j.state]||'正在读取状态'}</h2><p>${esc(j.message)}</p>${ready&&!ready.ready?`<p>运行前需准备：${esc((ready.blockers||[]).join('；'))}</p><button class="lab-secondary" onclick="labOpen('tts')">检查音频缓存与测试集 →</button>`:''}${j.total?`<progress max="${Number(j.total)}" value="${Number(j.done)||0}"></progress><p>${j.done??0} / ${j.total} 个样本</p>`:''}${j.state==='running'?'<button class="lab-secondary" onclick="labCancel()">停止本轮</button>':''}${pending?`<button class="lab-primary" onclick="labOpen('loop')">结果已就绪，进入试听复核 →</button>`:''}<details class="lab-trace" open><summary>实时 Trace</summary><div>${(j.events||[]).slice(-24).map(e=>`<p><time>${esc(e.time||e.at||'')}</time> ${esc(e.message||e.title||e.stage||'事件')}</p>`).join('')||'<p>启动后，这里会显示每一步的处理状态。</p>'}</div></details>`;
+ const stopped=j.cancel_requested&&j.state==='running';
+ host.innerHTML=`<h2 role="status">${stopped?'正在安全停止':{idle:'等待开始',running:'正在评测',done:'结果已生成',error:'运行失败',cancelled:'已取消'}[j.state]||'正在读取状态'}</h2><p>${esc(j.message)}</p>${j.total?`<progress aria-label="当前阶段已完成样本" max="${Number(j.total)}" value="${Number(j.done)||0}"></progress><p>${j.done??0} / ${j.total} 个样本</p>`:''}${j.state==='running'?`<p>当前阶段：${esc(({prepare:'准备素材',dut:'降噪处理',evaluate:'客观评测',decision:'生成建议',review:'等待复核'})[j.stage]||j.stage||'处理中')} · ${labElapsed(j.started_at)} · 剩余时间暂无法估计。刷新或返回总览不会取消任务。</p>${stopped?'<p>已请求停止，等待当前处理单元结束；缓存保留，不写入正式历史。</p>':'<button class="lab-secondary" onclick="labCancel()">停止本轮</button>'}`:''}${pending?`<button class="lab-primary" onclick="labOpen('loop')">结果已就绪，进入试听复核 →</button>`:''}<details class="lab-trace"><summary>详细运行记录 · Trace</summary><div>${(j.events||[]).slice(-24).map(e=>`<p><time>${esc(e.time||e.at||'')}</time> ${esc(e.message||e.title||e.stage||'事件')}</p>`).join('')||'<p>启动后，这里会显示每一步的处理状态。</p>'}</div></details>`;
+ host.hidden=j.state==='idle'&&!pending&&!j.events?.length;
  const button=document.getElementById('labStart');if(button)button.disabled=labSubmitting||labRunUncertain||labConnectionError||j.state==='running'||pending||Boolean(ready&&!ready.ready);
  const baseline=document.getElementById('labBaseline'),candidate=document.getElementById('labCandidate');
  if(baseline)baseline.disabled=labSubmitting||Boolean(labData.status.baseline);
@@ -285,10 +349,12 @@ async function labSubmitRun(event){
  const experiment=labData?.status.experiment_id,config=labData?.status.config,needsBaseline=!labData?.status.baseline;
  const sameExperiment=()=>labData?.status.experiment_id===experiment;
  const notify=text=>{if(sameExperiment()&&document.getElementById('labRunFeedback')===feedback)feedback.textContent=text;};
- let runRequested=false;labSubmitting=true;labRunStatus();
+ let runRequested=false;labSubmitting=true;notify('正在保存配置并请求启动，请稍候…');labRunStatus();
  try{
   if(labConnectionError)throw new Error('连接尚未恢复，请重新连接后运行');
+  if(!baseline||!candidate)throw new Error('请选择当前基准和候选版本后再运行');
   if(baseline===candidate)throw new Error('请选择不同的版本');
+  if((labOptions.versions||[]).some(v=>[baseline,candidate].includes(v.id)&&v.ready===false))throw new Error('所选降噪版本尚未就绪，请按降噪准备步骤配置算法依赖与权重');
   if(labData.job.state==='running')throw new Error('已有任务正在运行');
   if(labData.job.result)throw new Error('先在听审页确认或放弃待复核结果，再运行下一轮');
   if(needsBaseline)await labPost('/api/loop/baseline',{version:baseline});
@@ -383,7 +449,10 @@ function labListenScene(id){
  labSelectedPair={run:r.run_id,stem:pair.stem};labOpen('loop');
 }
 const labActionLabel=a=>({accept:'晋级候选版本',accept_conditional:'有条件晋级',iterate:'保留基准，继续迭代',no_solution:'保留基准，结束迭代',reject:'放弃本轮结果'}[a]||'查看判定');
-function labCandidates(){const baseline=document.getElementById('labBaseline').value;document.getElementById('labCandidate').innerHTML=labOptions.versions.filter(v=>v.id!==baseline).map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');}
+const labEvidenceLabel=tier=>tier==='synthetic_tts'?'固定合成基准':tier==='real_device'?'真机旁证':'证据 tier 未标注';
+function labEvidenceScope(tier){const label=labEvidenceLabel(tier),text=tier==='synthetic_tts'?'用于可复现的版本回归与本轮 Gate；结论不自动代表真人、手机麦克风或蓝牙链路。':tier==='real_device'?'只检查真实设备上的方向一致性，不参与晋级、回滚或版本迭代。':'这条结果缺少来源分层，服务端不会允许它写入 Loop 决策。';return `<aside class="lab-evidence-scope"><strong>证据范围 · ${esc(label)}</strong><p>${esc(text)}</p></aside>`;}
+function labDecisionButton(result){if(result.evidence_tier==='synthetic_tts')return `<button class="lab-primary" onclick="labApplyDialog()">${esc(labActionLabel(result.decision?.action))} →</button>`;const label=result.evidence_tier==='real_device'?'真机旁证不可晋级':'来源未标注，无法确认';return `<button class="lab-primary" disabled aria-disabled="true" title="${esc(label)}">${esc(label)}</button>`;}
+function labCandidates(){const baseline=document.getElementById('labBaseline').value;document.getElementById('labCandidate').innerHTML='<option value="">请选择待验证的版本</option>'+labOptions.versions.filter(v=>v.id!==baseline).map(v=>`<option value="${esc(v.id)}">${esc(v.label)}${v.ready===false?' · 未就绪':''}</option>`).join('');}
 function labRowsTable(rows){return `<div class="lab-table-wrap"><table><thead><tr><th>场景 / 音色</th><th>基准 PQ</th><th>候选 PQ</th><th>ΔPQ</th></tr></thead><tbody>${rows.map(r=>`<tr data-scene="${esc(r.scene_id)}"><td><span class="lab-scene-tag">${esc(r.noise_label||r.scene_id)}</span> ${esc(r.voice_name||r.voice_id||r.stem)}</td><td>${labNum(r.baseline_pq)}</td><td>${labNum(r.candidate_pq)}</td><td>${typeof r.baseline_pq==='number'&&typeof r.candidate_pq==='number'?labSigned(r.candidate_pq-r.baseline_pq):'—'}</td></tr>`).join('')}</tbody></table></div>`;}
 function labSceneSummary(rows){
  const groups=labScenes.map(([id,label])=>({id,label,rows:rows.filter(r=>r.scene_id===id)})).filter(g=>g.rows.length);
@@ -417,7 +486,7 @@ function labReview(){
   if(!r||r.status!=='ok')return `<div class="lab-explain"><h2>当前没有待复核结果</h2><p>完成一次版本比较后，在这里盲听并确认。本地已确认结果保存在实验历史中。</p><div class="lab-actions"><button class="lab-primary" onclick="labOpen('loop','run')">配置下一轮 →</button><button class="lab-secondary" onclick="labOpen('history')">查看历史判定</button></div></div>`;
   const pairs=r.blind_pairs||[], rows=r.rows||[];
   const recommended=labRecommendedPairs(r),selected=pairs.find(p=>labSelectedPair?.run===r.run_id&&labSelectedPair.stem===p.stem);if(selected&&!recommended.some(p=>p.stem===selected.stem))recommended.unshift(selected);
-  return `<div class="lab-review-context"><strong>${esc(r.baseline)} → ${esc(r.candidate)}</strong><span>待人工确认 · ${rows.length} 个样本</span></div><section class="lab-listening"><h2>先听差异</h2><p class="lab-listening-note">已从每个场景抽取 1–2 条代表样本。先听这 ${recommended.length} 条；需要定位具体音色时，再搜索完整样本。</p><label>建议试听<select id="labPairSelect" onchange="labPair()">${recommended.map(p=>`<option value="${esc(p.stem)}" ${selected?.stem===p.stem?'selected':''}>${esc(labPairLabel(p,rows))}</option>`).join('')}</select></label><div id="labPairAudio"></div><div class="lab-actions">${['A','B','tie'].map(p=>`<button class="lab-secondary lab-vote" onclick="labVote('${p}')" ${pairs.length?'':'disabled'}>${p==='tie'?'听感持平':p+' 更好'}</button>`).join('')}</div><p id="labVoteFeedback" role="status"></p><details class="lab-sample-search"><summary>查找其他样本 · ${pairs.length} 条</summary><label>输入场景、音色或样本 ID<input id="labPairSearch" oninput="labFilterPairs(this.value)" autocomplete="off"></label><div id="labPairSearchResults"><p>输入关键词后显示匹配结果。</p></div></details></section><section class="lab-explain"><h2>再看判定</h2><p>${esc(r.decision?.reason||'尚未生成建议')}</p><details><summary>工程 Gate · 展开依据</summary>${(r.judge?.gate_checks||[]).map(g=>`<p>${g.pass?'✓':'×'} ${esc(g.label)} · 实际 ${esc(g.actual)} / 阈值 ${esc(g.threshold)}</p>`).join('')}</details><div class="lab-actions"><button class="lab-primary" onclick="labApplyDialog()">${esc(labActionLabel(r.decision?.action))} →</button><button class="lab-secondary" onclick="labApplyDialog(true)">放弃本轮结果</button></div><p>确认后才写入正式历史；播放和听感记录不会自动晋级版本。</p></section>`;
+  return `<div class="lab-review-context"><strong>${esc(r.baseline)} → ${esc(r.candidate)}</strong><span>待人工确认 · ${rows.length} 个样本</span></div>${labEvidenceScope(r.evidence_tier)}<section class="lab-listening"><h2>先听差异</h2><p class="lab-listening-note">已从每个场景抽取 1–2 条代表样本。先听这 ${recommended.length} 条；需要定位具体音色时，再搜索完整样本。</p><label>建议试听<select id="labPairSelect" onchange="labPair()">${recommended.map(p=>`<option value="${esc(p.stem)}" ${selected?.stem===p.stem?'selected':''}>${esc(labPairLabel(p,rows))}</option>`).join('')}</select></label><div id="labPairAudio"></div><div class="lab-actions">${['A','B','tie'].map(p=>`<button class="lab-secondary lab-vote" onclick="labVote('${p}')" ${pairs.length?'':'disabled'}>${p==='tie'?'听感持平':p+' 更好'}</button>`).join('')}</div><p id="labVoteFeedback" role="status"></p><details class="lab-sample-search"><summary>查找其他样本 · ${pairs.length} 条</summary><label>输入场景、音色或样本 ID<input id="labPairSearch" oninput="labFilterPairs(this.value)" autocomplete="off"></label><div id="labPairSearchResults"><p>输入关键词后显示匹配结果。</p></div></details></section><section class="lab-explain"><h2>再看判定</h2><p>${esc(r.decision?.reason||'尚未生成建议')}</p><details><summary>工程 Gate · 展开依据</summary>${(r.judge?.gate_checks||[]).map(g=>`<p>${g.pass?'✓':'×'} ${esc(g.label)} · 实际 ${esc(g.actual)} / 阈值 ${esc(g.threshold)}</p>`).join('')}</details><div class="lab-actions">${labDecisionButton(r)}<button class="lab-secondary" onclick="labApplyDialog(true)">放弃本轮结果</button></div><p>确认后才写入正式历史；播放和听感记录不会自动晋级版本。</p></section>`;
 }
 function labFilterPairs(query){
  const host=document.getElementById('labPairSearchResults'),r=labData?.job?.result;if(!host||!r)return;const text=String(query||'').trim().toLowerCase();
@@ -451,17 +520,23 @@ function labDialog(title,body,action){
 function labApplyDialog(reject=false){
  const result=labData.job.result;if(!result||result.run_id!==labReviewRun)return;
  const action=reject?'reject':result.decision?.action;
- labDialog(labActionLabel(action),`<p>${reject?'放弃当前临时结果，不改变基准。':'确认将采用本轮建议并写入正式实验历史。'}</p><p>${esc(result.baseline)} → ${esc(result.candidate)}</p>`,async()=>{const fresh=await labGet('/api/loop/job');if(fresh.result?.run_id!==result.run_id)throw new Error('结果已变化，请关闭并重新复核。');await labPost('/api/loop/apply',{decision:reject?{action:'reject'}:result.decision});++labPollEpoch;await labRefresh();labOpen('history');});
+ labDialog(labActionLabel(action),`<p>${reject?'放弃当前临时结果，不改变基准。':'确认将采用本轮建议并写入正式实验历史。'}</p><p>${esc(result.baseline)} → ${esc(result.candidate)}</p>`,async()=>{const fresh=await labGet('/api/loop/job');if(fresh.result?.run_id!==result.run_id||fresh.result?.experiment_id!==result.experiment_id)throw new Error('结果已变化，请关闭并重新复核。');await labPost('/api/loop/apply',{experiment_id:result.experiment_id,run_id:result.run_id,decision:reject?{action:'reject'}:result.decision});++labPollEpoch;await labRefresh();labOpen(reject?'run':'history');});
 }
 function labNewDialog(){if(labSubmitting)return;labDialog('开始一个新实验',`<p>当前实验的已确认历史会归档，未确认结果会清空。TTS 音频与计算缓存保留。</p>`,async()=>{await labPost('/api/loop/new',{});++labPollEpoch;labSignature='';await labRefresh();labOpen('loop','run');});}
-async function labCancel(){try{await labPost('/api/loop/cancel',{});await labRefresh();}catch(e){document.getElementById('labRunFeedback').textContent=e.message;}}
+async function labCancel(){const feedback=document.getElementById('labRunFeedback');try{const response=await labPost('/api/loop/cancel',{});if(response.state==='cancelling'&&labData?.job){labData.job.cancel_requested=true;labRunStatus();}await labRefresh();}catch(e){if(document.getElementById('labRunFeedback')===feedback)feedback.textContent=e.message;}}
 async function labReport(){
   labDialog('实验报告','<p>先看结论和轮次摘要；逐样本数据下载 Excel 后筛选。</p><div id="labReportContent" role="status">正在读取报告…</div>',async()=>{});
  const dialog=document.getElementById('labDialog'),content=document.getElementById('labReportContent');
  dialog.classList.add('lab-report-dialog');
  document.getElementById('labDialogCancel').hidden=true;
  document.getElementById('labDialogConfirm').textContent='关闭';
-  try{const d=await labGet('/api/loop/report'),s=d.summary||{},rounds=[...(d.rounds||[])].sort((a,b)=>String(b.time||'').localeCompare(String(a.time||''))),statusLabel=({running:'进行中',review:'待复核',done:'已完成',idle:'待开始'}[s.status]||s.status||'—');content.innerHTML=`<div class="lab-report-summary"><article><span>当前比较</span><strong>${esc(s.baseline||'—')} → ${esc(s.candidate||'—')}</strong></article><article><span>已确认轮次</span><strong>${rounds.length}</strong></article><article><span>工作区状态</span><strong>${esc(statusLabel)}</strong></article></div>${s.recommendation?.version?`<section class="lab-report-callout"><span>跨版本工程推荐</span><h3>${esc(s.recommendation.version)}</h3><p>${esc(s.recommendation.reason||'')}</p></section>`:''}<div class="lab-table-wrap lab-report-rounds"><table><thead><tr><th>轮次</th><th>版本</th><th>常规 ΔPQ</th><th>工程判定</th><th>时间</th></tr></thead><tbody>${rounds.map(r=>`<tr><td>第 ${esc(r.round)} 轮</td><td>${esc(r.baseline)} → ${esc(r.candidate)}</td><td>${labSigned(r.judge?.regular_delta)}</td><td>${esc(r.judge?.verdict||labActionLabel(r.decision?.action))}</td><td>${esc(r.time||'—')}</td></tr>`).join('')||'<tr><td colspan="5">暂无已确认实验</td></tr>'}</tbody></table></div><p class="lab-listening-note">网页保留结论层级，完整逐样本证据和判定说明放在 Excel；Markdown 原文仍可下载归档。</p><div class="lab-actions"><a class="lab-primary" href="/api/loop/report.xlsx">下载 Excel 明细</a><a class="lab-secondary" href="/api/loop/report.md">下载 Markdown 原文</a></div>`;}
+  try{const d=await labGet('/api/loop/report'),s=d.summary||{},rounds=[...(d.rounds||[])].sort((a,b)=>String(b.time||'').localeCompare(String(a.time||''))),statusLabel=({running:'进行中',review:'待复核',done:'已完成',idle:'待开始'}[s.status]||s.status||'—');content.innerHTML=`<div class="lab-report-summary"><article><span>当前比较</span><strong>${esc(s.baseline||'—')} → ${esc(s.candidate||'—')}</strong></article><article><span>已确认轮次</span><strong>${rounds.length}</strong></article><article><span>工作区状态</span><strong>${esc(statusLabel)}</strong></article></div>${s.recommendation?.version?`<section class="lab-report-callout"><span>跨版本工程推荐</span><h3>${esc(s.recommendation.version)}</h3><p>${esc(s.recommendation.reason||'')}</p></section>`:''}<div class="lab-table-wrap lab-report-rounds"><table><thead><tr><th>轮次</th><th>版本</th><th>常规 ΔPQ</th><th>工程判定</th><th>证据范围</th><th>时间</th></tr></thead><tbody>${rounds.map(r=>`<tr><td>第 ${esc(r.round)} 轮</td><td>${esc(r.baseline)} → ${esc(r.candidate)}</td><td>${labSigned(r.judge?.regular_delta)}</td><td>${esc(r.judge?.verdict||labActionLabel(r.decision?.action))}</td><td>${esc(labEvidenceLabel(r.evidence_tier))}</td><td>${esc(r.time||'—')}</td></tr>`).join('')||'<tr><td colspan="6">暂无已确认实验</td></tr>'}</tbody></table></div><p class="lab-listening-note">网页保留结论层级，完整逐样本证据和判定说明放在 Excel；Markdown 原文仍可下载归档。</p><div class="lab-actions"><button class="lab-primary" onclick="labDownload('xlsx',this)">下载 Excel 明细</button><button class="lab-secondary" onclick="labDownload('md',this)">下载 Markdown 原文</button></div><p id="labDownloadStatus" role="status"></p>`;}
  catch(e){content.innerHTML=`<p role="alert">报告读取失败：${esc(e.message)}</p><button class="lab-secondary" onclick="labReport()">重试</button>`;}
+}
+async function labDownload(format,button){
+ const feedback=document.getElementById('labDownloadStatus');button.disabled=true;feedback.textContent='正在准备下载…';
+ try{const blob=await labRequest(`/api/loop/report.${format}`,{},r=>{const type=r.headers.get('Content-Type')||'';if(!type.includes(format==='xlsx'?'spreadsheetml':'text/markdown'))throw new Error('下载格式不正确');return r.blob();});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`audio-call-lab-report.${format}`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);feedback.textContent='文件已交给浏览器下载，请在下载记录中查看。';}
+ catch(e){feedback.textContent=`下载失败：${e.message} 当前报告仍保留，可点击下载按钮重试。`;}
+ finally{button.disabled=false;}
 }
 document.addEventListener('play',event=>{if(event.target.tagName==='AUDIO')document.querySelectorAll('audio').forEach(a=>{if(a!==event.target)a.pause();});},true);

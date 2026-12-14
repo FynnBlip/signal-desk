@@ -1,0 +1,10 @@
+.comparison-cards { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; }
+.comparison-card { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: clamp(22px, 3vw, 38px); }
+.comparison-card:only-child { grid-column: 1/-1; }
+.comparison-metric { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
+.comparison-metric strong { font: 550 clamp(32px, 3vw, 48px)/1.2 Figtree, sans-serif; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.card-action { margin-top: auto; padding-top: 12px; }
+@media(max-width:700px){.comparison-cards { grid-template-columns: 1fr; gap: 10px; }.comparison-card { padding: 20px; }}
+.material-list { margin: 0; padding: 0; width: 100%; list-style: none; }
+.material-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid #e7e8ea; }
+.material-list li:last-child { border-bottom: none; }

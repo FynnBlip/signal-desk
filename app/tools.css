@@ -1,0 +1,15 @@
+.independent-tools .global-bar{display:none}
+.independent-tools main{min-width:0}
+.independent-tools .side-links .nav-item{text-decoration:none}
+#toolJourney{position:sticky;top:0;z-index:30;background:var(--color-paper,#faf9f6);border-bottom:1px solid #dfe3d9;padding:16px 0;margin-bottom:28px}
+#toolJourney>span{margin-left:16px;font-size:13px;color:#62695c}
+#toolJourney>div{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+#toolJourney button{font:inherit;padding:8px 12px;border:1px solid transparent;background:transparent;border-radius:4px;cursor:pointer}
+#toolJourney button.active{background:#e3e6dc;border-color:#b9c2b1;font-weight:600}
+.tool-context-details{margin:0 0 24px;color:#62695c}
+.tool-context-details>summary{cursor:pointer;padding:10px 0}
+.independent-tools .tool-index{display:none}
+.independent-tools .tool-head .subtitle{max-width:52em}
+@media(max-width:900px){.independent-tools aside{position:static;height:auto;width:auto}.independent-tools .side-links{display:flex;overflow-x:auto;gap:4px}.independent-tools .side-links .nav-item{flex:0 0 auto;width:auto;white-space:nowrap}.independent-tools .side-links .nav-label,.independent-tools .aside-foot{display:none}#toolJourney{padding:10px 0}#toolJourney button{font-size:12px;padding:7px}}
+
+.independent-tools #chInput{width:100%;max-width:100%;min-width:0}.independent-tools #view-channel .field{min-width:0}.independent-tools #view-channel .grid-2{gap:24px}.independent-tools .btn-primary{color:#fff;background:#252a27}

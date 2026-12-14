@@ -12,13 +12,15 @@ import datetime
 import importlib.util
 import json
 import subprocess
+import os
 from pathlib import Path
 
 import librosa
 import numpy as np
 import soundfile as sf
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+SOURCE_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = Path(os.environ.get("SIGNAL_DESK_WORKSPACE") or SOURCE_ROOT).resolve()
 MATRIX_DIR = PROJECT_ROOT / "data" / "matrix"
 EXAM_DIR = PROJECT_ROOT / "data" / "exam"
 NOISE_DIR = PROJECT_ROOT / "data" / "noise"
@@ -190,6 +192,7 @@ def list_noise_scenes():
         item["level_db_role"] = "scene_reference_only"
         item["level_db_note"] = "场景参考级别，不参与数字混音；实际注入强度以 SNR 为准。"
         item["preview_ready"] = (PREVIEW_DIR / s["preview"]).exists()
+        item["mix_ready"] = bool(scene_noise_files(s))
         scenes.append(item)
     return scenes
 

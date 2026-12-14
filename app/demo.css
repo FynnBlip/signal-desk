@@ -1,0 +1,37 @@
+.demo-shell{font-size:16px}
+.demo-shell main{max-width:1280px}
+.demo-shell p{max-width:75ch}
+.demo-shell .demo-notice{border-left:3px solid #9a5b16;background:#f5efdf;padding:16px 20px;margin-bottom:20px;color:#58401f}
+.demo-notice p{margin:6px 0 0;font-size:14px}
+.demo-shell a{color:inherit;text-underline-offset:4px}
+.demo-shell .nav-item{text-decoration:none;font-size:14px}
+.demo-shell a:focus-visible,.demo-shell input:focus-visible{outline:2px solid #191b1c;outline-offset:4px}
+.demo-shell ::selection{background:#dedbd2;color:#191b1c}
+.demo-steps{display:flex;flex-wrap:wrap;gap:16px 28px;padding:8px 0 20px;border-bottom:1px solid #dedfd8;color:#596154;font-size:14px}
+.demo-steps [aria-current=step]{font-weight:700;color:#191b1c}
+.demo-shell #labPanel{padding:28px 0}
+.demo-shell #labPanel h1{font-size:28px;line-height:1.35}
+.demo-shell #labPanel h1:focus{outline:none}
+.demo-shell #labPanel>p{color:#4f554c}
+.demo-shell .demo-kicker{font-size:14px;color:#596154;margin:0 0 8px}
+.demo-shell .demo-summary{padding:18px 0;border-bottom:1px solid #dedfd8}
+.demo-summary strong{font-size:28px;font-variant-numeric:tabular-nums;display:block;margin:8px 0}
+.demo-shell .demo-result{color:#267257;font-weight:600}
+.demo-shell .demo-warning{color:#985c24;font-weight:600}
+.demo-shell .demo-evidence{margin:20px 0;border-block:1px solid #dedfd8;padding:16px 0}
+.demo-evidence summary{font-weight:600}
+.demo-shell .demo-actions-note{color:#596154;font-size:14px}
+.demo-shell #labPanel th{color:#515c48;white-space:nowrap}
+.demo-shell .demo-table{font-size:14px}
+.demo-shell .lab-primary,.demo-shell .lab-secondary{white-space:normal;cursor:pointer;text-decoration:none;display:inline-block}
+.demo-shell .demo-empty{padding:12px 0 24px}
+#demoStorage:empty{display:none}
+#demoStorage,#demoError{color:#a23b32}
+.demo-shell #demoError:empty{display:none}
+.demo-shell dialog{max-width:560px}
+.demo-shell .demo-terms{margin-top:28px;border-top:1px solid #dedfd8;padding-top:16px}
+.demo-terms dt{font-weight:600;margin-top:12px}
+.demo-terms dd{margin:4px 0;color:#4f554c}
+@media(max-width:560px){.demo-shell #labPanel h1{font-size:24px}.demo-shell .lab-actions{align-items:stretch;flex-direction:column}.demo-shell .lab-actions>*{text-align:center}.demo-steps{gap:8px 16px}.demo-shell .demo-notice{padding:14px}.demo-shell .lab-form-row{gap:16px}}
+
+.demo-shell a.lab-primary,.demo-shell button.lab-primary{color:#fff;background:#252a27}

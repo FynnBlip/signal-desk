@@ -7,6 +7,12 @@ not allow redistribution.
 
 Important trace files:
 
+- `voice/cohorts/<id>/manifest.json` and `audio/`: generated or imported voice sets.
+  To import declared synthetic speech without API keys, follow
+  [Voice-Import](../docs/Voice-Import.md). Import never activates a reference set.
+  Formal activation and Loop require explicit `synthetic_tts` provenance, intact
+  unique audio, 26 voices and four clusters. Missing legacy provenance is not inferred.
+
 - `runs/<kind>/<run_id>.json`: durable background-run records.
 - `denoised/denoise_runs_v2.csv`: fixed-schema denoise trace. Legacy
   `denoise_runs.csv` is preserved but no longer appended.

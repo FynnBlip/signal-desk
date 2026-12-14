@@ -3,7 +3,7 @@ const vm=require('node:vm');
 const assert=require('node:assert/strict');
 const elements=new Map();
 const element=id=>{if(!elements.has(id))elements.set(id,{innerHTML:'',textContent:'',value:'',hidden:true,dataset:{},setAttribute(){},classList:{add(){},toggle(){}},disabled:false});return elements.get(id);};
-const context=vm.createContext({console,document:{getElementById:element,querySelector:()=>element('switch'),querySelectorAll:()=>[],addEventListener(){}},location:{hash:''},history:{pushState(){}},window:{scrollTo(){}},setInterval(){},fetch:async()=>{throw Error('Unexpected network');}});
+const context=vm.createContext({console,AbortController,setTimeout,clearTimeout,document:{getElementById:element,querySelector:()=>element('switch'),querySelectorAll:()=>[],addEventListener(){}},location:{hash:''},history:{pushState(){}},window:{scrollTo(){}},setInterval(){},fetch:async()=>{throw Error('Unexpected network');}});
 vm.runInContext(readFileSync('app/lab.js','utf8'),context);
 const run=code=>vm.runInContext(code,context);
 (async()=>{

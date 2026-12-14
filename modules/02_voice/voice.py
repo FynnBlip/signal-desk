@@ -13,9 +13,11 @@
 import argparse
 import csv
 import datetime
+import importlib.util
 import json
 import shutil
 import uuid
+import os
 from pathlib import Path
 
 import joblib
@@ -27,7 +29,11 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+SOURCE_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = Path(os.environ.get("SIGNAL_DESK_WORKSPACE") or SOURCE_ROOT).resolve()
+_import_spec = importlib.util.spec_from_file_location("voice_cohort_import", Path(__file__).with_name("cohort_import.py"))
+cohort_import = importlib.util.module_from_spec(_import_spec)
+_import_spec.loader.exec_module(cohort_import)
 
 # 覆盖矩阵分档（F0 五档 × F1 三档）
 F0_BINS = [0, 120, 150, 200, 280, np.inf]
@@ -263,13 +269,13 @@ def load_clusters(csv_path=None):
     return clusters
 
 
-def load_distribution(cohort_id=None):
+def load_distribution(cohort_id=None, *, directory=False):
     """Project cached 21-D acoustic vectors into a real, read-only 3-D PCA view."""
     voice_root = PROJECT_ROOT / "data" / "voice"
     cohort = Path(str(cohort_id)).name if cohort_id else None
     if cohort_id and cohort != str(cohort_id):
         return {"points": [], "cohort_id": None}
-    if not cohort:
+    if not cohort and not directory:
         pointer = voice_root / "active_cohort.json"
         if pointer.exists():
             cohort = json.loads(pointer.read_text(encoding="utf-8")).get("cohort_id")
@@ -283,7 +289,10 @@ def load_distribution(cohort_id=None):
             for row in csv.DictReader(handle):
                 try:
                     vector = [float(row[name]) for name in FEATURE_ORDER[:8]] + [float(row[f"mfcc_{i}"]) for i in range(13)]
-                    if not np.all(np.isfinite(vector)):
+                    if not np.all(np.isfinite(vector)) or not row.get("file"):
+                        continue
+                    row["cluster"] = int(row["cluster"])
+                    if row["cluster"] < 0:
                         continue
                     rows.append(row)
                     vectors.append(vector)
@@ -293,19 +302,21 @@ def load_distribution(cohort_id=None):
         return {"points": [], "cohort_id": cohort}
 
     matrix = np.asarray(vectors, dtype=float)
-    model_file = root / "voice_model.pkl"
-    try:
-        scaler = joblib.load(model_file).get("scaler") if model_file.exists() else None
-        scaled = scaler.transform(matrix) if scaler is not None else StandardScaler().fit_transform(matrix)
-    except (OSError, ValueError, TypeError, AttributeError):
-        scaled = StandardScaler().fit_transform(matrix)
+    # The chart is a within-cohort projection. Cluster assignments remain
+    # those in the CSV. Rendering it never requires loading a pickled model.
+    scaled = StandardScaler().fit_transform(matrix)
     dimensions = min(3, len(rows), scaled.shape[1])
-    pca = PCA(n_components=dimensions, svd_solver="full")
-    coordinates = pca.fit_transform(scaled)
-    for axis in range(dimensions):
-        loading = pca.components_[axis]
-        if loading[np.argmax(np.abs(loading))] < 0:
-            coordinates[:, axis] *= -1
+    if np.any(np.ptp(matrix, axis=0)):
+        pca = PCA(n_components=dimensions, svd_solver="full")
+        coordinates = pca.fit_transform(scaled)
+        variance = [round(float(value), 4) for value in pca.explained_variance_ratio_]
+        for axis, loading in enumerate(pca.components_):
+            if loading[np.argmax(np.abs(loading))] < 0:
+                coordinates[:, axis] *= -1
+    else:
+        # Single or identical voices have no variance. PCA would return NaN.
+        coordinates = np.zeros((len(rows), dimensions))
+        variance = [0.0] * dimensions
     if dimensions < 3:
         coordinates = np.pad(coordinates, ((0, 0), (0, 3 - dimensions)))
 
@@ -323,7 +334,9 @@ def load_distribution(cohort_id=None):
             "f0_mean": float(row["f0_mean"]),
             "f1_mean": float(row["f1_mean"]),
             "f2_mean": float(row["f2_mean"]),
-            "audio_available": audio.is_file(),
+            # Directory analysis stores feature rows only. A matching name
+            # under data/exam could be an unrelated recording.
+            "audio_available": not directory and audio.is_file(),
         })
     return {
         "points": points,
@@ -333,7 +346,7 @@ def load_distribution(cohort_id=None):
             "source_dimensions": len(FEATURE_ORDER),
             "dimensions": 3,
             "axes": ["PC1", "PC2", "PC3"],
-            "explained_variance": [round(float(value), 4) for value in pca.explained_variance_ratio_],
+            "explained_variance": variance + [0.0] * (3 - dimensions),
         },
     }
 
@@ -356,7 +369,7 @@ def analyze_voices(voices_dir, n_clusters=None, output_dir=None):
             errors.append({"file": fp.name, "error": str(exc)})
 
     if len(features) < 2:
-        return {"status": "error", "message": "valid samples < 2, cannot cluster", "errors": errors}
+        return {"status": "error", "message": "可分析的音频不足 2 段，无法聚类。请检查文件是否为可播放的 WAV，移出损坏文件后重试。", "errors": errors}
 
     suggestion = suggest_k(features)
     if n_clusters is None:
@@ -435,6 +448,8 @@ def list_cohorts():
             "version_label": manifest.get("version_label") or "",
             "created_at": manifest.get("created_at"),
             "provider": manifest.get("provider"),
+            "identity": manifest.get("identity"),
+            "evidence_tier": manifest.get("evidence_tier"),
             "model": manifest.get("model"),
             "requested_count": manifest.get("requested_count") or len(items),
             "seed": manifest.get("seed", 42),
@@ -470,6 +485,11 @@ def analyze_cohort(cohort_id, n_clusters=None, use_anchor=True):
     if not manifest_file.exists():
         return {"status": "error", "message": "Cohort 不存在"}
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    if manifest.get("import_schema"):
+        try:
+            cohort_import.validate_benchmark_cohort(manifest, cohort_dir)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {"status": "error", "message": str(exc)}
     audio_dir = cohort_dir / "audio"
     features, errors = [], []
     for item in manifest.get("items") or []:
@@ -743,7 +763,13 @@ def activate_cohort(cohort_id):
         manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"status": "error", "message": "Cohort 元数据损坏，不能激活为 Golden Benchmark"}
+    try:
+        source_voices = cohort_import.validate_benchmark_cohort(manifest, cohort_dir)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"status": "error", "message": str(exc)}
     files = result.get("files") or []
+    if {f.get("file"): f.get("voice_id") for f in files} != source_voices:
+        return {"status": "error", "message": "聚类结果与原始音色清单不匹配，请重新聚类"}
     voice_ids = [str(item.get("voice_id") or "").strip() for item in files]
     clusters = {int(item.get("cluster", -1)) for item in files}
     if manifest.get("status") != "ready" or len(files) != 26 or len(set(voice_ids)) != 26 or "" in voice_ids:
@@ -788,7 +814,7 @@ def _write_matrix_csv(csv_path, matrix):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="音色聚类")
-    p.add_argument("--dir", default=r"C:\Users\Administrator\Desktop\音源")
+    p.add_argument("--dir", required=True, help="待分析 WAV 所在目录")
     p.add_argument("--k", type=int, default=None)
     args = p.parse_args()
     res = analyze_voices(args.dir, n_clusters=args.k)

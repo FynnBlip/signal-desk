@@ -12,23 +12,35 @@ const assert=require('node:assert/strict');
   assert.equal(await page.locator('#labCharts .lab-scene').count(),6);
   assert.equal(await page.locator('script[src*="lab.js"]').count(),1);
   assert.equal(await page.locator('script[src*="workbench.js"]').count(),0);
+  await page.locator('#labLive .astryx-button').first().waitFor();
+  await page.locator('#scoreMode').getByText('四版本基准',{exact:true}).click();
+  assert.equal(new URL(page.url()).searchParams.get('comparison'),'versions');
+  await page.locator('#scoreMode').getByText(/最近比较|本轮比较/).click();
+  assert.equal(new URL(page.url()).searchParams.get('comparison'),'round');
   await page.getByRole('button',{name:'配置与运行',exact:true}).click();
-  await page.locator('#labRunForm').waitFor();
+  await page.locator('#labRunForm').waitFor({state:'attached'});
+  if(!await page.locator('#labRunForm').isVisible())await page.locator('#labRunConfiguration > summary').click();
   assert.equal(await page.getByRole('heading',{name:'配置与运行',exact:true}).count(),1);
   await page.getByRole('button',{name:'新建实验',exact:true}).click();
   assert.equal(await page.getByRole('dialog',{name:'开始一个新实验',exact:true}).count(),1);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('dialog[open]').count(),0);
   assert.equal(await page.getByRole('button',{name:'新建实验',exact:true}).evaluate(e=>e===document.activeElement),true);
-  for(const name of ['01 语料选择 固定测试文本','03 TTS 合成 生成多种音色','04 信道仿真 Opus × 六场景','05 降噪版本 V1 → V4','06 客观评测 AudioBox PQ','07 听审与迭代 人工确认 · 实验留痕']){
-   await page.getByRole('button',{name,exact:true}).click();
-   await page.locator('#labPanel .lab-intro').filter({hasNotText:'正在读取本地数据'}).waitFor();
-   assert.equal(await page.locator('#labPanel [role="alert"]').count(),0);
+  await page.locator('.nav-tools > summary').click();
+  await page.locator('.side-links a[href="/tools.html?view=corpus"]').click();
+  for(const [id,name] of [['corpus','语料选择'],['tts','TTS 合成'],['channel','信道仿真'],['denoise','降噪处理'],['evaluate','客观评测']]){
+   await page.locator('.side-links').getByRole('button',{name,exact:true}).click();
+   await page.locator('#view-'+id).waitFor();
+   assert.equal(await page.locator('#toolJourney [aria-current="page"]').getAttribute('data-tool'),id);
   }
   for(const width of [1380,1024]){
    await page.setViewportSize({width,height:900});
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   }
+  await page.locator('.side-links').getByRole('button',{name:'声线聚类',exact:true}).click();
+  await page.locator('#voiceSpace').waitFor();
+  assert.equal(new URL(page.url()).hash,'#voice');
+  assert.equal(await page.locator('.voice-legend button[data-cluster]').count()>0,true);
   assert.deepEqual(errors,[]);console.log('PASS: actual lab entry, six scenes, current module navigation, named native dialog, Escape/focus, desktop overflow');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
